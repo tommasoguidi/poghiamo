@@ -2,7 +2,10 @@
 
 Data: src/poghiamo/data/comuni.json, derived from ISTAT open data via
 https://github.com/matteocontrini/comuni-json (current provinces, incl.
-Sud Sardegna). Regenerate by re-deriving from that repo when ISTAT reshuffles
+Sud Sardegna): "province" as [sigla, name, region], "comuni" as [name, sigla],
+and "cap" mapping each postcode to the sigla of its province (from each comune's
+`cap` list; the two postcodes shared by two provinces, 12071 and 18025, are
+left out). Regenerate by re-deriving from that repo when ISTAT reshuffles
 municipalities.
 
 Area-preference semantics used across the app: a user selects whole regions
@@ -91,6 +94,15 @@ def _comune_index() -> dict[str, list[str]]:
     for name, sigla in _data()["comuni"]:
         index.setdefault(name.casefold(), []).append(sigla)
     return index
+
+
+def province_of_postcode(cap: str | None) -> str | None:
+    """Province sigla for an Italian postcode (CAP), or None if unknown or shared
+    by two provinces. Places that are not comuni (frazioni like Grassina) and
+    colloquial names (Reggio Emilia) still carry their comune's CAP."""
+    if not cap:
+        return None
+    return _data()["cap"].get(cap)
 
 
 def provinces_of_comune(name: str) -> list[str]:

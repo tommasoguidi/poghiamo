@@ -31,6 +31,7 @@ _NEXT_DATA = re.compile(
 )
 _LOC = re.compile(r"<loc>\s*([^<\s]+)\s*</loc>")
 _ARTIST_URL = re.compile(r"^https://dice\.fm/artist/([a-z0-9-]+)$")
+_CAP = re.compile(r"\b(\d{5})\b")
 # A slug is the slugified name plus a short random id: faccianuvola-8yaw5.
 _SLUG = re.compile(r"^(.+)-[a-z0-9]{4,5}$")
 _rl = RateLimiter(1.0)
@@ -104,6 +105,10 @@ def parse_artist_page(html: str, expected_name: str) -> list[ScrapedEvent]:
                 continue
             loc = venue.get("location") or {}
             perm = ev.get("perm_name")
+            # DICE gives no province, but its addresses end with the CAP
+            # ("Piazza Umberto I 13, 50012 Grassina, Italia"): the last five-digit
+            # group, since a street number comes before it.
+            caps = _CAP.findall(venue.get("address") or "")
             events.append(
                 ScrapedEvent(
                     source="dice",
@@ -112,6 +117,7 @@ def parse_artist_page(html: str, expected_name: str) -> list[ScrapedEvent]:
                     time=_parse_time(ev.get("dates", {}).get("event_start_date")),
                     venue=venue.get("name"),
                     city=city.get("name"),
+                    postcode=caps[-1] if caps else None,
                     lat=_f(loc.get("lat")),
                     lon=_f(loc.get("lng")),
                     ticket_url=f"https://dice.fm/event/{perm}" if perm else None,

@@ -791,15 +791,30 @@ _SETTINGS_ERRORS = {
 }
 
 
-def _sources_summary(sources: list[dict]) -> dict:
-    """One line for the Stato delle sorgenti row: the worst state wins."""
+def _sources_summary(sources: list[dict], unplaced: int = 0) -> dict:
+    """One line for the Stato delle sorgenti row: the worst state wins. Events
+    without a zone count as a warning, since nobody with zones set sees them."""
     broken = sum(1 for s in sources if s["state"] == "broken")
     failing = sum(1 for s in sources if s["state"] == "failing")
     if broken:
         return {"state": "broken", "label": f"{broken} guast{'a' if broken == 1 else 'e'}"}
     if failing:
         return {"state": "failing", "label": f"{failing} con errori"}
+    if unplaced:
+        return {"state": "failing", "label": f"{unplaced} senza zona"}
     return {"state": "ok", "label": "tutto ok"}
+
+
+def _unplaced_events(db) -> list[Event]:
+    """Upcoming events whose province and region could not be resolved: the
+    area filter hides them from everyone who has set zones."""
+    return (
+        db.query(Event)
+        .options(joinedload(Event.artist), joinedload(Event.sources))
+        .filter(Event.region.is_(None), Event.date >= datetime.now().date())
+        .order_by(Event.date)
+        .all()
+    )
 
 
 def _active_invites_query(db):
@@ -821,7 +836,7 @@ def settings_page(
         admin = {
             "invites": _active_invites_query(db).filter(InviteToken.used_by.is_(None)).count(),
             "users": db.query(User).count(),
-            "sources": _sources_summary(source_health(db)),
+            "sources": _sources_summary(source_health(db), len(_unplaced_events(db))),
         }
     return templates.TemplateResponse(
         request=request,
@@ -907,7 +922,7 @@ def admin_sources_page(
     return templates.TemplateResponse(
         request=request,
         name="admin_sources.html",
-        context={"user": user, "sources": source_health(db)},
+        context={"user": user, "sources": source_health(db), "unplaced": _unplaced_events(db)},
     )
 
 

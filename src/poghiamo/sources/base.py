@@ -10,7 +10,7 @@ import time
 import unicodedata
 from dataclasses import dataclass
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, field_validator, model_validator
 
 from poghiamo import geo
 from poghiamo.config import SCRAPER_USER_AGENT
@@ -42,15 +42,31 @@ class ScrapedEvent(BaseModel):
     city: str | None = None
     province: str | None = None  # sigla; may be filled by the pipeline from city
     province_raw: str | None = None  # raw area text the source used (for review if unresolved)
+    postcode: str | None = None  # Italian CAP, when the source gives an address
     lat: float | None = None
     lon: float | None = None
     ticket_url: str | None = None
     title: str | None = None
 
-    @field_validator("province")
+    @model_validator(mode="before")
     @classmethod
-    def _upper_sigla(cls, v):
-        return v.upper() if v else v
+    def _known_sigla(cls, data):
+        """Keep `province` a real ISTAT sigla. Anything else a source puts there
+        moves to province_raw, so it stays visible for review instead of
+        becoming a province no area filter can match."""
+        if isinstance(data, dict) and data.get("province"):
+            sigla = str(data["province"]).strip().upper()
+            if sigla in geo.region_of_province():
+                data = {**data, "province": sigla}
+            else:
+                data = {**data, "province": None, "province_raw": data.get("province_raw") or data["province"]}
+        return data
+
+    @field_validator("postcode")
+    @classmethod
+    def _five_digits(cls, v):
+        v = (v or "").strip()
+        return v if re.fullmatch(r"\d{5}", v) else None
 
 
 @dataclass
@@ -70,12 +86,18 @@ def normalize_city(name: str | None) -> str:
     return re.sub(r"\s+", " ", name).strip().casefold()
 
 
-def resolve_area(city: str | None, province: str | None) -> tuple[str | None, str | None]:
-    """Return (province_sigla, region). Trust an explicit province; otherwise
-    look the city up in the ISTAT table (only when unambiguous)."""
+def resolve_area(
+    city: str | None, province: str | None, postcode: str | None = None
+) -> tuple[str | None, str | None]:
+    """Return (province_sigla, region). Trust an explicit province; then the
+    postcode, which also places frazioni and colloquial city names; then the city
+    looked up in the ISTAT table (only when unambiguous)."""
     region_of = geo.region_of_province()
     if province and province in region_of:
         return province, region_of[province]
+    from_cap = geo.province_of_postcode(postcode)
+    if from_cap:
+        return from_cap, region_of.get(from_cap)
     if city:
         candidates = geo.provinces_of_comune(city)
         if len(candidates) == 1:

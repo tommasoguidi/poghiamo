@@ -173,7 +173,7 @@ def _upsert_events(db, artist: Artist, scraped: list) -> None:
         if ev.date < today:
             continue
         city_norm = normalize_city(ev.city)
-        province, region = resolve_area(ev.city, ev.province)
+        province, region = resolve_area(ev.city, ev.province, ev.postcode)
 
         event = (
             db.execute(select(Event).where(Event.artist_id == artist.id, Event.date == ev.date))

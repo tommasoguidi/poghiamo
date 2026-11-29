@@ -34,5 +34,31 @@
         {% endfor %}
     </div>
     {% endfor %}
+
+    <section class="pt-5 space-y-2">
+        <h2 class="px-1 text-xs font-semibold uppercase tracking-wider text-zinc-400">Eventi senza zona</h2>
+        {% if unplaced %}
+        <p class="px-1 pb-1 text-sm text-zinc-400">
+            Né provincia né regione: li vede solo chi guarda tutta Italia, finché una sorgente
+            non indica il luogo in un modo che riconosciamo.
+        </p>
+        <ul class="bg-card rounded-2xl border border-zinc-800 overflow-hidden divide-y divide-zinc-800">
+            {% for e in unplaced %}
+            <li class="px-4 py-3 text-sm">
+                <div class="flex items-center justify-between gap-3">
+                    <a href="/artists/{{ e.artist_id }}" class="text-cream font-medium truncate hover:text-primary">{{ e.artist.name }}</a>
+                    <span class="text-xs text-zinc-400 shrink-0">{{ e.date | it_date }}</span>
+                </div>
+                <div class="text-xs text-zinc-400 mt-1">
+                    {{ e.venue or "luogo sconosciuto" }}{% if e.city %} · {{ e.city }}{% endif %}{% if e.province_raw %} · «{{ e.province_raw }}»{% endif %}
+                    · {{ e.sources | map(attribute="source") | join(", ") }}
+                </div>
+            </li>
+            {% endfor %}
+        </ul>
+        {% else %}
+        <p class="px-1 text-sm text-zinc-400">Nessuno: ogni concerto in arrivo ha provincia e regione.</p>
+        {% endif %}
+    </section>
 </div>
 {% endblock %}
