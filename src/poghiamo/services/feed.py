@@ -59,10 +59,18 @@ def annotate(events, *, last_seen, saved_ids, user=None):
     is_admin = getattr(user, "is_admin", False)
     for e in events:
         e.is_new = last_seen is None or (e.first_seen_at is not None and e.first_seen_at > last_seen)
-        e.is_stale = e.last_seen_at is not None and e.last_seen_at < stale_before
         e.is_saved = e.id in saved_ids
         e.is_past = e.date < today  # dims the card (Calendario keeps past concerts)
         e.is_custom = e.added_by_user_id is not None
+        # "Da ricontrollare" is about upcoming concerts the sources stopped
+        # listing. Sources drop a concert once it has happened, and never list
+        # the ones added by hand, so neither kind can be stale.
+        e.is_stale = (
+            not e.is_past
+            and not e.is_custom
+            and e.last_seen_at is not None
+            and e.last_seen_at < stale_before
+        )
         e.can_delete = e.is_custom and (is_admin or e.added_by_user_id == uid)
     return events
 

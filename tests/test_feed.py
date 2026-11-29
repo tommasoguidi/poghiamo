@@ -86,19 +86,31 @@ def test_removed_follow_hides_events(db):
 # --- new / stale annotation ---
 
 
-def test_annotate_new_and_stale():
-    class E:
-        def __init__(self, fs, ls):
-            self.first_seen_at, self.last_seen_at, self.id = fs, ls, 1
-            self.added_by_user_id = None
-            self.date = FUTURE
+class _E:
+    def __init__(self, fs, ls, date=None, added_by=None):
+        self.first_seen_at, self.last_seen_at, self.id = fs, ls, 1
+        self.added_by_user_id = added_by
+        self.date = date or FUTURE
 
+
+def test_annotate_new_and_stale():
     last_visit = dt.datetime(2026, 8, 10, 12, 0)
-    fresh = E(dt.datetime(2026, 8, 11), feed.now_utc_naive())  # seen after last visit, seen now
-    old = E(dt.datetime(2026, 8, 1), dt.datetime(2026, 8, 1))  # before visit, long unseen
+    fresh = _E(dt.datetime(2026, 8, 11), feed.now_utc_naive())  # seen after last visit, seen now
+    old = _E(dt.datetime(2026, 8, 1), dt.datetime(2026, 8, 1))  # before visit, long unseen
     feed.annotate([fresh, old], last_seen=last_visit, saved_ids=set())
     assert fresh.is_new and not fresh.is_stale
     assert not old.is_new and old.is_stale
+
+
+def test_past_and_custom_events_are_never_stale():
+    """Sources drop a concert once it has happened and never list the ones added
+    by hand: "da ricontrollare" would be noise on both."""
+    long_ago = dt.datetime(2026, 8, 1)
+    past = _E(long_ago, long_ago, date=dt.date.today() - dt.timedelta(days=10))
+    custom = _E(long_ago, long_ago, added_by=7)
+    feed.annotate([past, custom], last_seen=None, saved_ids=set())
+    assert past.is_past and not past.is_stale
+    assert custom.is_custom and not custom.is_stale
 
 
 # --- routes: save / unsave / calendar / new-marker ---
