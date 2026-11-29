@@ -24,6 +24,8 @@
 {% endblock %}
 
 {% block content %}
+{# The cards here are all of this artist: no link back to this same page. #}
+{% set link_artist = false %}
 <div class="max-w-3xl mx-auto px-6 pt-6 space-y-8">
     {% if in_zona %}
     <section>

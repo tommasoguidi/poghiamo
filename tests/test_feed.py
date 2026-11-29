@@ -369,3 +369,19 @@ def test_card_shows_the_province_sigla_not_the_region(client, db):
     page = client.get(f"/artists/{artist.id}").text
     assert "Grassina (FI)" in page
     assert "(Toscana)" not in page
+
+
+def test_artist_name_on_cards_links_to_the_artist_page(client, db):
+    user = make_user(db, username="alice", password="testpass123")
+    user.regions = ["Lombardia"]
+    artist = _artist(db)
+    _follow(db, user, artist)
+    event = _event(db, artist)
+    db.add(SavedEvent(user_id=user.id, event_id=event.id))
+    db.commit()
+    login(client, "alice", "testpass123")
+    link = f'href="/artists/{artist.id}"'
+    assert link in client.get("/").text  # Concerti
+    assert link in client.get("/calendario").text
+    # On the artist page itself the name is plain text, not a link to the same page.
+    assert link not in client.get(f"/artists/{artist.id}").text

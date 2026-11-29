@@ -1,5 +1,7 @@
 {# Reusable event card. Expects `e` (an Event with transient is_new/is_stale/is_saved/is_past);
-   `accent` set by the including page marks a concert in the user's areas. #}
+   `accent` set by the including page marks a concert in the user's areas. The artist name
+   links to the artist's page unless the page sets `link_artist = false` (the artist page
+   itself, where it would link to itself). #}
 <li class="{{ 'bg-primary/10 border-primary/60' if accent else 'bg-card border-zinc-800' }} border rounded-2xl p-4 flex gap-4{{ ' opacity-40' if e.is_past }}">
     {% if e.artist.image_url %}
     <img src="{{ e.artist.image_url }}" alt="" class="w-14 h-14 rounded-xl object-cover bg-zinc-800 shrink-0">
@@ -12,7 +14,7 @@
     <div class="min-w-0 flex-1">
         <div class="flex items-center gap-2 flex-wrap">
             {% if link_artist is not defined or link_artist %}
-            <a href="/artists/{{ e.artist.id }}" class="text-cream font-semibold hover:text-primary transition-colors">{{ e.artist.name }}</a>
+            <a href="/artists/{{ e.artist.id }}" class="text-cream font-semibold hover:text-primary active:text-primary transition-colors">{{ e.artist.name }}</a>
             {% else %}
             <span class="text-cream font-semibold">{{ e.artist.name }}</span>
             {% endif %}
@@ -44,16 +46,16 @@
 
     <div class="shrink-0 self-start flex flex-col items-center gap-0.5 -mr-1">
         {% if e.is_saved %}
-        <form action="/events/{{ e.id }}/unsave" method="POST">
+        <form action="/events/{{ e.id }}/unsave" method="POST" data-inplace>
             <button type="submit" title="Rimuovi dal calendario" class="w-10 h-10 flex items-center justify-center text-primary hover:text-rose-400 transition-colors text-xl">★</button>
         </form>
         {% else %}
-        <form action="/events/{{ e.id }}/save" method="POST">
+        <form action="/events/{{ e.id }}/save" method="POST" data-inplace>
             <button type="submit" title="Salva nel calendario" class="w-10 h-10 flex items-center justify-center text-zinc-500 hover:text-primary transition-colors text-xl">☆</button>
         </form>
         {% endif %}
         {% if e.can_delete %}
-        <form action="/events/{{ e.id }}/custom-delete" method="POST" onsubmit="return confirm('Eliminare questo concerto aggiunto a mano?');">
+        <form action="/events/{{ e.id }}/custom-delete" method="POST" data-inplace onsubmit="return confirm('Eliminare questo concerto aggiunto a mano?');">
             <button type="submit" title="Elimina" class="w-10 h-10 flex items-center justify-center text-zinc-600 hover:text-red-400 transition-colors">
                 <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M10 11v6M14 11v6"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/><path d="M9 7V4.5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1V7"/></svg>
             </button>
