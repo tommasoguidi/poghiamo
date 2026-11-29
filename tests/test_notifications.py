@@ -4,6 +4,7 @@ import base64
 import datetime as dt
 import json
 import os
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -323,7 +324,13 @@ def test_device_moves_to_the_last_account(client, db, push_on):
 def test_banner_in_concerti(client, db, push_on):
     make_user(db, username="alice", password="testpass123")
     login(client, "alice", "testpass123")
-    assert 'id="push-banner"' in client.get("/").text
+    page = client.get("/").text
+    # The banner starts hidden and only the script shows it. A display utility
+    # on the same tag would override the hidden attribute (it did: the banner
+    # showed on devices that already had notifications on).
+    tag = re.search(r'<div id="push-banner"[^>]*>', page).group(0)
+    assert " hidden" in tag
+    assert not re.search(r'class="[^"]*\b(flex|block|grid|inline|inline-flex|inline-block)\b', tag)
 
 
 def test_account_deletion_removes_devices(client, db, push_on):

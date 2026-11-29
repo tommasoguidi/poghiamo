@@ -14,28 +14,33 @@
 <div class="max-w-3xl mx-auto px-6 pt-6 space-y-6">
     {% if push_configured %}
     {# Shown by the script below only where push works, nothing is subscribed on
-       this device yet and the user has neither refused nor dismissed it. #}
-    <div id="push-banner" hidden class="px-4 py-3 bg-primary/10 border border-primary/30 rounded-2xl text-sm flex items-start gap-3">
-        <p class="flex-1 text-zinc-200">
-            Vuoi una notifica quando un artista che segui annuncia un concerto in zona?
-            <a href="/settings/notifications" class="text-primary font-medium hover:underline">Attiva le notifiche</a>
-        </p>
-        <button type="button" id="push-banner-close" aria-label="Chiudi" class="-m-2 p-2 text-zinc-400 hover:text-cream leading-none text-lg">×</button>
+       this device yet and the user has neither refused nor dismissed it. The
+       hidden attribute sits on a wrapper with no display utility: on the flex
+       box itself, "flex" would win over it and the banner would always show.
+       The script lives inside too, so a hidden banner adds no space-y gap. #}
+    <div id="push-banner" hidden>
+        <div class="px-4 py-3 bg-primary/10 border border-primary/30 rounded-2xl text-sm flex items-start gap-3">
+            <p class="flex-1 text-zinc-200">
+                Vuoi una notifica quando un artista che segui annuncia un concerto in zona?
+                <a href="/settings/notifications" class="text-primary font-medium hover:underline">Attiva le notifiche</a>
+            </p>
+            <button type="button" id="push-banner-close" aria-label="Chiudi" class="-m-2 p-2 text-zinc-400 hover:text-cream leading-none text-lg">×</button>
+        </div>
+        <script>
+        (function () {
+            var banner = document.getElementById("push-banner");
+            if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) return;
+            if (Notification.permission === "denied" || localStorage.getItem("push-banner-closed")) return;
+            navigator.serviceWorker.ready
+                .then(function (reg) { return reg.pushManager.getSubscription(); })
+                .then(function (sub) { if (!sub) banner.hidden = false; });
+            document.getElementById("push-banner-close").addEventListener("click", function () {
+                localStorage.setItem("push-banner-closed", "1");
+                banner.hidden = true;
+            });
+        })();
+        </script>
     </div>
-    <script>
-    (function () {
-        var banner = document.getElementById("push-banner");
-        if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) return;
-        if (Notification.permission === "denied" || localStorage.getItem("push-banner-closed")) return;
-        navigator.serviceWorker.ready
-            .then(function (reg) { return reg.pushManager.getSubscription(); })
-            .then(function (sub) { if (!sub) banner.hidden = false; });
-        document.getElementById("push-banner-close").addEventListener("click", function () {
-            localStorage.setItem("push-banner-closed", "1");
-            banner.hidden = true;
-        });
-    })();
-    </script>
     {% endif %}
 
     <h2 class="text-sm font-semibold text-zinc-500 uppercase tracking-wide">In zona</h2>
