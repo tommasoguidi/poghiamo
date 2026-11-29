@@ -65,6 +65,10 @@ SMTP_USER: str = os.getenv("SMTP_USER", "").strip()
 SMTP_PASSWORD: str = os.getenv("SMTP_PASSWORD", "").replace(" ", "")
 # Recipient; empty = SMTP_USER itself.
 ALERT_EMAIL_TO: str = os.getenv("ALERT_EMAIL_TO", "").strip()
+# Web Push (VAPID) key pair, base64url; `poghiamo-admin vapid-keys` makes one.
+# Both empty = no push notifications (the settings page says so).
+VAPID_PUBLIC_KEY: str = os.getenv("VAPID_PUBLIC_KEY", "").strip()
+VAPID_PRIVATE_KEY: str = os.getenv("VAPID_PRIVATE_KEY", "").strip()
 # Hours to keep the home line away from rockol after rockol blocks it.
 ROCKOL_HOME_COOLDOWN_HOURS: float = float(os.getenv("ROCKOL_HOME_COOLDOWN_HOURS", 6))
 # ZenRows key for the rockol fetch (rented residential proxy + JS render, which

@@ -1,0 +1,191 @@
+{% extends "base.html" %}
+
+{% block header %}
+{% import "_settings_ui.html" as ui %}
+{{ ui.back_header("Notifiche") }}
+{% endblock %}
+
+{% block content %}
+<div class="max-w-3xl mx-auto px-5 pt-5 pb-8 space-y-6">
+
+    {% if not configured %}
+    <div class="bg-card rounded-2xl border border-zinc-800 p-6 text-sm text-zinc-400">
+        Le notifiche non sono ancora attive su poghiamo.
+        {% if user.is_admin %}Mancano <code>VAPID_PUBLIC_KEY</code> e <code>VAPID_PRIVATE_KEY</code> nel .env del server
+        (<code>poghiamo-admin vapid-keys</code> le genera).{% endif %}
+    </div>
+    {% else %}
+
+    {# The device switch: the browser's own permission prompt appears the first
+       time, then this button subscribes and unsubscribes without asking again. #}
+    <div class="bg-card rounded-2xl border border-zinc-800 p-6 space-y-4">
+        <h2 class="text-lg font-semibold text-cream">Questo dispositivo</h2>
+        <p id="push-state" class="text-sm text-zinc-400">Controllo…</p>
+        <p id="push-msg" class="text-sm hidden"></p>
+        <div class="flex flex-col sm:flex-row gap-3">
+            <button type="button" id="push-on" hidden
+                    class="flex-1 bg-primary hover:bg-rose-600 text-white font-semibold py-3 rounded-xl active:scale-95 transition-all">
+                Attiva le notifiche
+            </button>
+            <button type="button" id="push-test" hidden
+                    class="flex-1 bg-zinc-800 hover:bg-zinc-700 text-cream font-semibold py-3 rounded-xl active:scale-95 transition-all">
+                Manda una notifica di prova
+            </button>
+            <button type="button" id="push-off" hidden
+                    class="flex-1 bg-zinc-800 hover:bg-zinc-700 text-cream font-semibold py-3 rounded-xl active:scale-95 transition-all">
+                Disattiva su questo dispositivo
+            </button>
+        </div>
+    </div>
+
+    <section class="space-y-2">
+        <h2 class="px-1 text-xs font-semibold uppercase tracking-wider text-zinc-400">Cosa ricevere</h2>
+        <div class="bg-card rounded-2xl border border-zinc-800 overflow-hidden divide-y divide-zinc-800">
+            {% for k in kinds %}
+            <label class="flex items-start gap-4 px-4 py-4 cursor-pointer">
+                <span class="flex-1 min-w-0">
+                    <span class="block text-[15px] text-cream">{{ k.label }}</span>
+                    <span class="block text-sm text-zinc-400 mt-0.5">{{ k.help }}</span>
+                </span>
+                <input type="checkbox" name="{{ k.key }}" {{ 'checked' if k.on }} data-pref
+                       class="mt-0.5 h-6 w-6 shrink-0 rounded-md border-zinc-600 bg-zinc-900 text-primary focus:ring-primary focus:ring-offset-0">
+            </label>
+            {% endfor %}
+        </div>
+        <div class="flex items-start justify-between gap-4 px-1">
+            <p class="text-xs text-zinc-400">
+                Valgono per tutti i tuoi dispositivi. Dalle 22 alle 9 non arriva niente: quello che succede di notte arriva alle 9.
+            </p>
+            <span id="prefs-saved" class="hidden text-xs text-emerald-400 shrink-0">salvato ✓</span>
+        </div>
+    </section>
+
+    {% if devices %}
+    <section class="space-y-2">
+        <h2 class="px-1 text-xs font-semibold uppercase tracking-wider text-zinc-400">Dispositivi con le notifiche attive</h2>
+        <ul class="bg-card rounded-2xl border border-zinc-800 overflow-hidden divide-y divide-zinc-800">
+            {% for d in devices %}
+            <li class="min-h-[52px] px-4 flex items-center justify-between gap-3 text-sm">
+                <span class="text-cream">{{ d.device or "Dispositivo" }}</span>
+                <span class="text-xs text-zinc-400">attivato {{ d.created_at | it_ago }}</span>
+            </li>
+            {% endfor %}
+        </ul>
+    </section>
+    {% endif %}
+    {% endif %}
+</div>
+
+{% if configured %}
+<script>
+(function () {
+    var KEY = {{ vapid_public_key | tojson }};
+    var state = document.getElementById("push-state");
+    var msg = document.getElementById("push-msg");
+    var btnOn = document.getElementById("push-on");
+    var btnOff = document.getElementById("push-off");
+    var btnTest = document.getElementById("push-test");
+    var isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+        (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    var standalone = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+
+    var TEXT = {
+        on: "Attive: le notifiche arrivano su questo dispositivo.",
+        off: "Spente su questo dispositivo. La prima volta il telefono ti chiede il permesso.",
+        denied: "Hai bloccato le notifiche per poghiamo, e da qui non si possono più chiedere. " +
+            "Per riattivarle: su iPhone Impostazioni › Notifiche › poghiamo; su Android tieni premuta " +
+            "l'icona di poghiamo › Informazioni app › Notifiche. Poi torna qui.",
+        ios: "Su iPhone le notifiche arrivano solo dall'app aggiunta alla schermata Home: in Safari tocca " +
+            "Condividi, poi «Aggiungi alla schermata Home», e apri poghiamo da lì.",
+        unsupported: "Questo browser non supporta le notifiche."
+    };
+
+    function show(name) {
+        state.textContent = TEXT[name];
+        btnOn.hidden = name !== "off";
+        btnOff.hidden = btnTest.hidden = name !== "on";
+    }
+    function say(text, good) {
+        msg.textContent = text;
+        msg.className = "text-sm " + (good ? "text-emerald-400" : "text-red-400");
+    }
+    function keyBytes(b64) {
+        var pad = "=".repeat((4 - b64.length % 4) % 4);
+        var raw = atob((b64 + pad).replace(/-/g, "+").replace(/_/g, "/"));
+        return Uint8Array.from(raw, function (c) { return c.charCodeAt(0); });
+    }
+    function postJSON(url, data) {
+        return fetch(url, {
+            method: "POST", credentials: "same-origin",
+            headers: { "Content-Type": "application/json" }, body: JSON.stringify(data)
+        }).then(function (r) { if (!r.ok) throw new Error("errore " + r.status); return r; });
+    }
+
+    if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+        show(isIOS && !standalone ? "ios" : "unsupported");
+        return;
+    }
+    if (Notification.permission === "denied") { show("denied"); return; }
+
+    navigator.serviceWorker.ready
+        .then(function (reg) { return reg.pushManager.getSubscription(); })
+        .then(function (sub) {
+            if (!sub) { show("off"); return; }
+            // Keep the server's copy in step (e.g. after an account switch on this device).
+            return postJSON("/notifications/subscribe", sub.toJSON()).then(function () { show("on"); });
+        })
+        .catch(function () { show("off"); });
+
+    // The permission prompt must come straight from the tap.
+    btnOn.addEventListener("click", function () {
+        Notification.requestPermission().then(function (perm) {
+            if (perm !== "granted") { show(perm === "denied" ? "denied" : "off"); return; }
+            return navigator.serviceWorker.ready
+                .then(function (reg) {
+                    return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(KEY) });
+                })
+                .then(function (sub) { return postJSON("/notifications/subscribe", sub.toJSON()); })
+                .then(function () { show("on"); say("Fatto. Prova con «Manda una notifica di prova».", true); });
+        }).catch(function (err) { say("Attivazione non riuscita: " + err.message, false); });
+    });
+
+    btnOff.addEventListener("click", function () {
+        navigator.serviceWorker.ready
+            .then(function (reg) { return reg.pushManager.getSubscription(); })
+            .then(function (sub) {
+                if (!sub) return;
+                var endpoint = sub.endpoint;
+                return sub.unsubscribe().then(function () { return postJSON("/notifications/unsubscribe", { endpoint: endpoint }); });
+            })
+            .then(function () { show("off"); say("Notifiche spente su questo dispositivo.", true); })
+            .catch(function (err) { say("Non riuscito: " + err.message, false); });
+    });
+
+    btnTest.addEventListener("click", function () {
+        fetch("/notifications/test", { method: "POST", credentials: "same-origin" })
+            .then(function (r) { return r.json(); })
+            .then(function (res) {
+                say(res.ok ? "Inviata: dovrebbe arrivare tra pochi secondi." : "Non inviata: " + res.error, res.ok);
+            });
+    });
+
+    // Every toggle saves at once, like the zones.
+    var saved = document.getElementById("prefs-saved");
+    var timer = null;
+    document.querySelectorAll("[data-pref]").forEach(function (box) {
+        box.addEventListener("change", function () {
+            var params = new URLSearchParams();
+            document.querySelectorAll("[data-pref]").forEach(function (b) { params.append(b.name, b.checked ? "1" : "0"); });
+            fetch("/settings/notifications/prefs", { method: "POST", body: params, credentials: "same-origin" })
+                .then(function (r) {
+                    if (!r.ok) return;
+                    saved.classList.remove("hidden");
+                    clearTimeout(timer);
+                    timer = setTimeout(function () { saved.classList.add("hidden"); }, 1500);
+                });
+        });
+    });
+})();
+</script>
+{% endif %}
+{% endblock %}

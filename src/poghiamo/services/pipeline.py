@@ -197,6 +197,9 @@ def _upsert_events(db, artist: Artist, scraped: list) -> None:
                 title=ev.title,
                 first_seen_at=now,
                 last_seen_at=now,
+                # Dates found by the artist's first scan were announced before we
+                # knew the artist: not news, so never pushed as new.
+                quiet=artist.last_scanned_at is None,
             )
             db.add(event)
             db.flush()

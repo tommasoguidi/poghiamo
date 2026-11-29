@@ -8,6 +8,9 @@ Jobs:
     probe of the home PC, with an email to the owner when it goes offline or
     comes back (services.home_probe, services.notify);
   - on Monday at 09:00, the weekly ops report email;
+  - every 2 minutes, push notifications: collect what is owed (new concerts in
+    zone, saved-concert reminders and checks, home PC alerts) and deliver it
+    outside quiet hours (services.notifications);
   - nightly DICE slug resolution from DICE's artist sitemap, when due;
   - the events scans, the only place where the app talks to the event sources,
     one artist at a time in two lanes: newly added artists within seconds, and
@@ -93,6 +96,25 @@ def _home_probe_loop(stop: threading.Event):
         except Exception as e:  # never let the thread die
             logger.error(f"Home probe loop: {e}", exc_info=True)
         stop.wait(HOME_PROBE_MINUTES * 60)
+
+
+def run_notifications():
+    from poghiamo.database.engine import SessionLocal
+    from poghiamo.services import notifications
+
+    if not notifications.configured():
+        return
+    db = SessionLocal()
+    try:
+        notifications.collect(db)
+        db.commit()
+        notifications.send_pending(db)
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        logger.error(f"Notifications failed: {e}", exc_info=True)
+    finally:
+        db.close()
 
 
 def run_weekly_report():
@@ -187,6 +209,7 @@ def main():
     schedule.every(NEW_ARTIST_POLL_SECONDS).seconds.do(_guarded, run_new_artist)
     schedule.every(REFRESH_EVERY_MINUTES).minutes.do(_guarded, run_refresh)
     schedule.every().monday.at("09:00").do(run_weekly_report)
+    schedule.every(2).minutes.do(_guarded, run_notifications)
 
     from poghiamo.services import home_probe, notify
 

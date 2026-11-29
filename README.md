@@ -55,6 +55,13 @@ offline or comes back, plus a weekly report on Monday, put a Gmail address in
 needs 2-step verification) in `SMTP_PASSWORD`, then `docker compose up -d`.
 The page has a "Manda un'email di prova" button.
 
+Push notifications (new concerts in zone, reminders, home PC alerts): run
+`poghiamo-admin vapid-keys` once (locally with `uv run`, or in the container),
+put the two lines it prints in the server's `.env`, and `docker compose up -d`.
+Never regenerate them: a new pair silently invalidates every subscribed device.
+Each person then switches notifications on from Impostazioni › Notifiche on
+each device (on iPhone, from the app added to the Home Screen).
+
 Nightly gzip'd SQLite backups land in the `backup-data` volume with two weeks
 of retention (plus a catch-up backup at scheduler start if today's is missing).
 They live on the same disk as the database: they protect against application

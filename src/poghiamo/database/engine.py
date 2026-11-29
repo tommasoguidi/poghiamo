@@ -122,6 +122,22 @@ def _run_migrations():
                     text("ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0")
                 )
 
+    # Migration 8 (push notifications): per-user preferences, all on by default
+    # (nothing is sent until a device subscribes), and the quiet flag on events.
+    # Every event stored before this is quiet: none of them is news any more.
+    if "users" in inspector.get_table_names():
+        columns = [c["name"] for c in inspector.get_columns("users")]
+        for column in ("notify_new_in_zone", "notify_saved_reminder", "notify_saved_stale", "notify_ops"):
+            if column not in columns:
+                with engine.begin() as conn:
+                    conn.execute(text(f"ALTER TABLE users ADD COLUMN {column} BOOLEAN NOT NULL DEFAULT 1"))
+    if "events" in inspector.get_table_names():
+        columns = [c["name"] for c in inspector.get_columns("events")]
+        if "quiet" not in columns:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE events ADD COLUMN quiet BOOLEAN NOT NULL DEFAULT 0"))
+                conn.execute(text("UPDATE events SET quiet = 1"))
+
 
 def seed_admin():
     """Bootstrap the admin account from ADMIN_USERNAME / ADMIN_PASSWORD.

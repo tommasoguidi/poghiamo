@@ -1,4 +1,5 @@
-// poghiamo service worker: offline reading only, no notifications.
+// poghiamo service worker: offline reading, and the push notifications the
+// user switched on in Impostazioni › Notifiche.
 //
 // Everything is network-first. A cached copy is used only when the network
 // fails, so a deploy is never hidden behind stale pages. The pages worth
@@ -80,4 +81,39 @@ self.addEventListener("fetch", (event) => {
         .catch(() => caches.match(url.pathname, { cacheName: STATIC_CACHE }))
     );
   }
+});
+
+// A push from the server: JSON with title, body, url and tag. The same tag
+// replaces the previous notification instead of piling up (e.g. "home").
+self.addEventListener("push", (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch (e) {
+    data = { body: event.data ? event.data.text() : "" };
+  }
+  event.waitUntil(
+    self.registration.showNotification(data.title || "poghiamo", {
+      body: data.body || "",
+      icon: "/static/icons/icon-192.png",
+      tag: data.tag,
+      data: { url: data.url || "/" },
+    })
+  );
+});
+
+// A tap opens the page the notification is about, reusing an open window.
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const target = new URL(event.notification.data && event.notification.data.url || "/", self.location.origin).href;
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((windows) => {
+      for (const w of windows) {
+        if ("navigate" in w && "focus" in w) {
+          return w.focus().then(() => w.navigate(target));
+        }
+      }
+      return self.clients.openWindow(target);
+    })
+  );
 });

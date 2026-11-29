@@ -7,6 +7,7 @@ from pathlib import Path
 
 import requests
 from fastapi import BackgroundTasks, Depends, FastAPI, Form, Request
+from pydantic import BaseModel, Field
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -20,12 +21,14 @@ from poghiamo.database.models import (
     Event,
     Follow,
     InviteToken,
+    Notification,
+    PushSubscription,
     PasswordResetToken,
     SavedEvent,
     User,
 )
 from poghiamo import geo
-from poghiamo.services import artist_search, feed, home_probe, notify, password_reset
+from poghiamo.services import artist_search, feed, home_probe, notifications, notify, password_reset
 from poghiamo.services.source_health import ago_it, source_health
 from poghiamo.webapp.auth import (
     PASSWORD_ERRORS,
@@ -122,6 +125,7 @@ templates.env.filters["it_date"] = _it_date
 templates.env.filters["it_month"] = _it_month
 templates.env.filters["it_ago"] = ago_it
 templates.env.filters["local_time"] = home_probe.local_time
+templates.env.globals["push_configured"] = notifications.configured()
 
 
 @app.exception_handler(RedirectToLogin)
@@ -836,6 +840,7 @@ def settings_page(
         context={
             "user": user,
             "admin": admin,
+            "devices": db.query(PushSubscription).filter_by(user_id=user.id).count(),
             "saved": saved,
             "hint": hint,
             "welcome": welcome,
@@ -850,6 +855,118 @@ def settings_page(
             ),
         },
     )
+
+
+# --- PUSH NOTIFICATIONS ---
+
+# The kinds a user can switch on and off, in the order of the settings page.
+_NOTIFY_KINDS = {
+    "new_in_zone": ("notify_new_in_zone", "Nuovi concerti in zona",
+                    "Quando un artista che segui annuncia una data nelle tue zone."),
+    "saved_reminder": ("notify_saved_reminder", "Promemoria",
+                       "Una settimana prima di un concerto che hai salvato."),
+    "saved_stale": ("notify_saved_stale", "Concerto salvato da ricontrollare",
+                    "Quando le fonti smettono di elencare un concerto che hai salvato: "
+                    "spesso vuol dire annullato o spostato."),
+    "ops": ("notify_ops", "Avvisi sul PC di casa",
+            "Quando il PC che fa da uscita per rockol va offline o torna."),
+}
+
+
+@app.get("/settings/notifications", response_class=HTMLResponse)
+def settings_notifications_page(
+    request: Request, db: Session = Depends(get_db), user: User = Depends(require_user)
+):
+    kinds = [
+        {"key": key, "field": field, "label": label, "help": help_text, "on": getattr(user, field)}
+        for key, (field, label, help_text) in _NOTIFY_KINDS.items()
+        if key != "ops" or user.is_admin
+    ]
+    devices = (
+        db.query(PushSubscription)
+        .filter_by(user_id=user.id)
+        .order_by(PushSubscription.created_at)
+        .all()
+    )
+    return templates.TemplateResponse(
+        request=request,
+        name="settings_notifications.html",
+        context={
+            "user": user,
+            "configured": notifications.configured(),
+            "vapid_public_key": notifications.VAPID_PUBLIC_KEY,
+            "kinds": kinds,
+            "devices": devices,
+        },
+    )
+
+
+class _PushKeys(BaseModel):
+    p256dh: str = Field(max_length=200)
+    auth: str = Field(max_length=100)
+
+
+class _PushSubscriptionIn(BaseModel):
+    endpoint: str = Field(max_length=1000, pattern=r"^https://")
+    keys: _PushKeys
+
+
+class _PushEndpointIn(BaseModel):
+    endpoint: str = Field(max_length=1000)
+
+
+@app.post("/notifications/subscribe")
+def push_subscribe(
+    body: _PushSubscriptionIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user),
+):
+    sub = db.query(PushSubscription).filter_by(endpoint=body.endpoint).first()
+    if sub is None:
+        sub = PushSubscription(endpoint=body.endpoint)
+        db.add(sub)
+    # A device shared by two accounts belongs to whoever subscribed it last.
+    sub.user_id = user.id
+    sub.p256dh = body.keys.p256dh
+    sub.auth = body.keys.auth
+    sub.device = notifications.device_label(request.headers.get("user-agent", ""))
+    db.commit()
+    return Response(status_code=204)
+
+
+@app.post("/notifications/unsubscribe")
+def push_unsubscribe(
+    body: _PushEndpointIn, db: Session = Depends(get_db), user: User = Depends(require_user)
+):
+    db.query(PushSubscription).filter_by(endpoint=body.endpoint, user_id=user.id).delete()
+    db.commit()
+    return Response(status_code=204)
+
+
+@app.post("/settings/notifications/prefs")
+async def push_prefs(request: Request, db: Session = Depends(get_db), user: User = Depends(require_user)):
+    """The toggles: every kind the page shows comes as "1" or "0"."""
+    form = await request.form()
+    for key, (field, _, _) in _NOTIFY_KINDS.items():
+        if key == "ops" and not user.is_admin:
+            continue
+        if key in form:
+            setattr(user, field, form[key] == "1")
+    db.commit()
+    return Response(status_code=204)
+
+
+@app.post("/notifications/test")
+def push_test(db: Session = Depends(get_db), user: User = Depends(require_user)):
+    """Send a test push to every device of the user now, quiet hours or not."""
+    if not notifications.configured():
+        return JSONResponse({"ok": False, "error": "notifiche non configurate sul server"})
+    outcome = notifications.deliver(db, user.id, notifications.test_payload())
+    db.commit()
+    if outcome is None:
+        return JSONResponse({"ok": False, "error": "nessun dispositivo attivo"})
+    return JSONResponse({"ok": bool(outcome), "error": None if outcome else "invio non riuscito"})
 
 
 @app.get("/settings/password", response_class=HTMLResponse)
@@ -1056,6 +1173,8 @@ def _purge_user(db, target: User) -> None:
     their bookmarks and follows go; the custom events they created stay (shared
     with co-followers) but are detached; invite tokens keep their audit trail."""
     db.query(SavedEvent).filter(SavedEvent.user_id == target.id).delete()
+    db.query(PushSubscription).filter(PushSubscription.user_id == target.id).delete()
+    db.query(Notification).filter(Notification.user_id == target.id).delete()
     db.query(PasswordResetToken).filter(PasswordResetToken.user_id == target.id).delete()
     db.query(PasswordResetToken).filter(PasswordResetToken.created_by == target.id).update(
         {"created_by": None}

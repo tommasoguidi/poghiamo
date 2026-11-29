@@ -162,6 +162,9 @@
     </script>
 
     {% call ui.group("Account") %}
+        {{ ui.row("/settings/notifications", "Notifiche", "bell",
+                  detail=("non disponibili" if not push_configured else "spente" if devices == 0
+                          else "1 dispositivo" if devices == 1 else devices ~ " dispositivi")) }}
         {{ ui.row("/settings/password", "Password e dispositivi", "key") }}
         {{ ui.row("/settings/delete", "Elimina account", "trash", danger=true) }}
     {% endcall %}

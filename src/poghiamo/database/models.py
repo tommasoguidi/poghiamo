@@ -36,6 +36,11 @@ class User(Base):
     # Copied into the session at login; bumping it (password change or reset,
     # "Esci ovunque") invalidates every session issued before.
     session_version = Column(Integer, default=0, server_default="0", nullable=False)
+    # Which push notifications the user wants (devices subscribe separately).
+    notify_new_in_zone = Column(Boolean, default=True, server_default="1", nullable=False)
+    notify_saved_reminder = Column(Boolean, default=True, server_default="1", nullable=False)
+    notify_saved_stale = Column(Boolean, default=True, server_default="1", nullable=False)
+    notify_ops = Column(Boolean, default=True, server_default="1", nullable=False)  # admins only
     # Areas of interest: whole regions (names) and/or single provinces (sigle),
     # both JSON lists. An event matches if its region OR its province is
     # selected; both empty = all of Italy (see geo.area_matches).
@@ -108,6 +113,40 @@ class PasswordResetToken(Base):
     created_at = Column(DateTime, default=func.now())
 
     user = relationship("User", foreign_keys=[user_id])
+
+
+class PushSubscription(Base):
+    """One device that accepted push notifications (Web Push). `endpoint` is the
+    address the browser's push service gave it; p256dh and auth are the keys
+    that encrypt the payload for that device only."""
+
+    __tablename__ = "push_subscriptions"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    endpoint = Column(String, unique=True, nullable=False)
+    p256dh = Column(String, nullable=False)
+    auth = Column(String, nullable=False)
+    device = Column(String, nullable=True)  # a coarse label for the list: iPhone, Android, Mac…
+    created_at = Column(DateTime, default=func.now())
+    last_success_at = Column(DateTime, nullable=True)
+
+
+class Notification(Base):
+    """A push notification owed to a user, created by services.notifications and
+    sent outside quiet hours. `ref` is the Event id, or the OpsEvent id for kind
+    "ops"; the unique key makes each one happen once."""
+
+    __tablename__ = "notifications"
+    __table_args__ = (UniqueConstraint("user_id", "kind", "ref"),)
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    kind = Column(String, nullable=False)  # new_in_zone | saved_reminder | saved_stale | ops
+    ref = Column(Integer, nullable=False)
+    created_at = Column(DateTime, nullable=False)
+    sent_at = Column(DateTime, nullable=True)
+    attempts = Column(Integer, default=0, nullable=False)
 
 
 class HomeProbe(Base):
@@ -229,6 +268,9 @@ class Event(Base):
     # Set when a user added this gig by hand (a "custom" event, shared with
     # co-followers); NULL for scraped events. Identifies who may edit/delete it.
     added_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    # Never announced as new: found by the artist's first scan (old dates, not
+    # news) or stored before notifications existed.
+    quiet = Column(Boolean, default=False, server_default="0", nullable=False)
     first_seen_at = Column(DateTime, default=func.now())
     last_seen_at = Column(DateTime, default=func.now())
 

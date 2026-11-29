@@ -41,8 +41,8 @@ def test_service_worker_is_served_from_the_root_and_never_cached(client):
     assert resp.headers["content-type"].startswith("application/javascript")
     assert resp.headers["cache-control"] == "no-cache"
     body = resp.text
-    # No notifications in this app, by decision.
-    assert '"push"' not in body and "showNotification" not in body
+    # Push notifications (owner's decision, 2026-11-29): shown, and a tap opens their page.
+    assert '"push"' in body and "showNotification" in body and '"notificationclick"' in body
     for url in ("/offline", "/static/tailwind.css", "/static/icons/icon-192.png"):
         assert f'"{url}"' in body  # precached for offline use
 
