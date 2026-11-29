@@ -182,6 +182,10 @@
         {{ ui.row("/settings/admin/users", "Utenti", "users", detail=admin.users ~ " registrat" ~ ("o" if admin.users == 1 else "i")) }}
         {{ ui.row("/settings/admin/sources", "Stato delle sorgenti", "pulse", detail=admin.sources.label,
                   detail_class=dot_text[admin.sources.state], dot=dot[admin.sources.state]) }}
+        {% set home_dot = {"ok": "bg-emerald-400", "failing": "bg-amber-400", "stale": "bg-amber-400", "down": "bg-red-500", "never": "bg-zinc-600", "off": "bg-zinc-600"} %}
+        {% set home_text = {"ok": "text-emerald-400", "failing": "text-amber-400", "stale": "text-amber-400", "down": "text-red-400", "never": "text-zinc-400", "off": "text-zinc-400"} %}
+        {{ ui.row("/settings/admin/home", "PC di casa", "home", detail=admin.home.label,
+                  detail_class=home_text[admin.home.state], dot=home_dot[admin.home.state]) }}
     {% endcall %}
     {% endif %}
 

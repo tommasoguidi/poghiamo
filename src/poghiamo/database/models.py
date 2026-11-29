@@ -110,6 +110,39 @@ class PasswordResetToken(Base):
     user = relationship("User", foreign_keys=[user_id])
 
 
+class HomeProbe(Base):
+    """One liveness probe of the home PC that fetches rockol (see services.home_probe).
+    Manual ones come from the admin's "Verifica ora" and never raise alerts."""
+
+    __tablename__ = "home_probes"
+
+    id = Column(Integer, primary_key=True)
+    ran_at = Column(DateTime, nullable=False, index=True)
+    ok = Column(Boolean, nullable=False)
+    step = Column(String, nullable=True)  # the step that failed: tunnel | proxy | uscita
+    latency_ms = Column(Integer, nullable=True)
+    error = Column(String, nullable=True)
+    manual = Column(Boolean, default=False, nullable=False)
+
+
+class OpsEvent(Base):
+    """Something the owner is told by email: home PC offline, back online, still
+    offline, the weekly report. Stored first and sent after, so a failed send is
+    retried and the admin page can list what happened."""
+
+    __tablename__ = "ops_events"
+
+    id = Column(Integer, primary_key=True)
+    kind = Column(String, nullable=False, index=True)  # home_down | home_up | home_still_down | weekly_report
+    created_at = Column(DateTime, nullable=False, index=True)
+    # When the home PC went offline, for the home_* kinds: pairs down with up.
+    episode_start = Column(DateTime, nullable=True)
+    subject = Column(String, nullable=False)
+    body = Column(String, nullable=False)
+    sent_at = Column(DateTime, nullable=True)
+    error = Column(String, nullable=True)
+
+
 class Artist(Base):
     """Canonical artist record, shared across users.
 

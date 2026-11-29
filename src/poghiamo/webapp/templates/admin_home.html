@@ -1,0 +1,138 @@
+{% extends "base.html" %}
+
+{% block header %}
+{% import "_settings_ui.html" as ui %}
+{{ ui.back_header("PC di casa") }}
+{% endblock %}
+
+{% block content %}
+{# Class names spelled out in full so the Tailwind build finds them. #}
+{% set dot = {"ok": "bg-emerald-400", "failing": "bg-amber-400", "stale": "bg-amber-400", "down": "bg-red-500", "never": "bg-zinc-600", "off": "bg-zinc-600"} %}
+{% set text = {"ok": "text-emerald-400", "failing": "text-amber-400", "stale": "text-amber-400", "down": "text-red-400", "never": "text-zinc-400", "off": "text-zinc-400"} %}
+{% set cell = {"ok": "bg-emerald-500", "partial": "bg-amber-400", "down": "bg-red-500", "none": "bg-zinc-800"} %}
+{% set step_hint = {"tunnel": "Il PC è spento, senza rete o con WireGuard fermo.", "proxy": "Il PC è acceso, ma tinyproxy è fermo.", "uscita": "Il PC risponde, ma la connessione di casa o rockol no."} %}
+<div class="max-w-3xl mx-auto px-5 pt-5 pb-8 space-y-6">
+
+    <p class="px-1 text-sm text-zinc-400">
+        Il PC di casa fa da uscita per rockol. Quando non risponde, rockol passa da ZenRows e ne consuma il budget mensile.
+    </p>
+
+    {% if not configured %}
+    <div class="bg-card rounded-2xl border border-zinc-800 p-6 text-sm text-zinc-400">
+        Percorso di casa non configurato: <code>ROCKOL_PROXY_URL</code> è vuoto nel .env del server.
+    </div>
+    {% else %}
+
+    <div class="bg-card rounded-2xl border border-zinc-800 p-6 space-y-4">
+        <div class="flex items-center gap-3">
+            <span class="w-3 h-3 rounded-full shrink-0 {{ dot[status.state] }}"></span>
+            <span class="text-xl font-semibold {{ text[status.state] }}">{{ status.label | capitalize }}</span>
+        </div>
+        {% if status.last %}
+        <p class="text-sm text-zinc-400">
+            Ultima sonda {{ status.last.ran_at | it_ago }}{% if status.last.latency_ms %}, risposta in {{ status.last.latency_ms }} ms{% endif %}.
+            Una ogni {{ probe_minutes }} minuti.
+        </p>
+        {% if not status.last.ok %}
+        <p class="text-sm text-red-400">Passo fallito: {{ status.last.step }}. {{ status.last.error }}</p>
+        {% endif %}
+        {% endif %}
+        {% if status.state == "stale" %}
+        <p class="text-sm text-amber-300">Lo scheduler ha smesso di sondare: controlla il suo container sul server.</p>
+        {% endif %}
+
+        {% if check %}
+        <div class="px-4 py-3 rounded-xl text-sm {{ 'bg-emerald-500/10 border border-emerald-500/30 text-emerald-300' if check.ok else 'bg-red-500/10 border border-red-500/30 text-red-300' }}">
+            {% if check.ok %}
+            Risponde adesso: tunnel, proxy e connessione di casa a posto ({{ check.latency_ms }} ms).
+            {% else %}
+            Non risponde adesso. Passo fallito: {{ check.step }}: {{ check.error }}.
+            <span class="block mt-1 text-zinc-300">{{ step_hint[check.step] }}</span>
+            {% endif %}
+        </div>
+        {% endif %}
+
+        <form action="/admin/home/probe" method="POST">
+            <button type="submit"
+                    class="w-full bg-zinc-800 hover:bg-zinc-700 text-cream font-semibold py-3 rounded-xl active:scale-95 transition-all">
+                Verifica ora
+            </button>
+        </form>
+    </div>
+
+    <section class="space-y-2">
+        <h2 class="px-1 text-xs font-semibold uppercase tracking-wider text-zinc-400">Ultime 24 ore</h2>
+        <div class="bg-card rounded-2xl border border-zinc-800 p-5 space-y-3">
+            <div class="flex gap-0.5" role="img" aria-label="Raggiungibilità ora per ora nelle ultime 24 ore">
+                {% for c in strip %}
+                <span class="flex-1 h-7 rounded-sm {{ cell[c.state] }}" title="ore {{ c.hour }}"></span>
+                {% endfor %}
+            </div>
+            <div class="flex justify-between text-xs text-zinc-500">
+                <span>ore {{ strip[0].hour }}</span><span>adesso</span>
+            </div>
+            <p class="text-sm text-zinc-400">
+                Raggiungibile: {% if uptime_day is not none %}{{ "%.1f" | format(uptime_day * 100) | replace(".", ",") }}%{% else %}—{% endif %} nelle ultime 24 ore,
+                {% if uptime_week is not none %}{{ "%.1f" | format(uptime_week * 100) | replace(".", ",") }}%{% else %}—{% endif %} negli ultimi 7 giorni.
+            </p>
+        </div>
+    </section>
+
+    <section class="space-y-2">
+        <h2 class="px-1 text-xs font-semibold uppercase tracking-wider text-zinc-400">Interruzioni</h2>
+        {% if incidents %}
+        <ul class="bg-card rounded-2xl border border-zinc-800 overflow-hidden divide-y divide-zinc-800">
+            {% for i in incidents %}
+            <li class="px-4 py-3 text-sm flex items-center justify-between gap-3">
+                <span class="text-cream">dalle {{ i.start | local_time }}{% if i.end %} alle {{ i.end | local_time }}{% endif %}</span>
+                <span class="text-xs shrink-0 {{ 'text-zinc-400' if i.end else 'text-red-400' }}">{{ i.lasted }}{% if not i.end %}, in corso{% endif %}</span>
+            </li>
+            {% endfor %}
+        </ul>
+        {% else %}
+        <p class="px-1 text-sm text-zinc-400">Nessuna interruzione registrata.</p>
+        {% endif %}
+    </section>
+
+    {% if rockol_notes %}
+    <section class="space-y-2">
+        <h2 class="px-1 text-xs font-semibold uppercase tracking-wider text-zinc-400">rockol</h2>
+        <div class="bg-card rounded-2xl border border-zinc-800 px-5 py-4 text-sm text-zinc-400 space-y-1">
+            {% for note in rockol_notes %}<p>{{ note }}</p>{% endfor %}
+        </div>
+    </section>
+    {% endif %}
+    {% endif %}
+
+    <section class="space-y-2">
+        <h2 class="px-1 text-xs font-semibold uppercase tracking-wider text-zinc-400">Avvisi via email</h2>
+        <div class="bg-card rounded-2xl border border-zinc-800 p-5 space-y-4 text-sm">
+            {% if mail_enabled %}
+            <p class="text-zinc-300">
+                Attivi verso <span class="text-cream">{{ mail_to }}</span>: un avviso quando il PC non risponde per
+                {{ down_after }} sonde di fila (circa {{ down_after * probe_minutes }} minuti), uno quando torna,
+                un promemoria ogni 24 ore se resta offline. Il lunedì alle 9 il resoconto della settimana.
+            </p>
+            {% else %}
+            <p class="text-zinc-400">
+                Non configurati: mancano <code>SMTP_USER</code> e <code>SMTP_PASSWORD</code> nel .env del server.
+                Questa pagina funziona lo stesso.
+            </p>
+            {% endif %}
+            {% if mail_check %}
+            <div class="px-4 py-3 rounded-xl {{ 'bg-emerald-500/10 border border-emerald-500/30 text-emerald-300' if mail_check.ok else 'bg-red-500/10 border border-red-500/30 text-red-300' }}">
+                {% if mail_check.ok %}Email di prova inviata: controlla la casella.{% else %}Email non inviata: {{ mail_check.error }}{% endif %}
+            </div>
+            {% endif %}
+            {% if mail_enabled %}
+            <form action="/admin/home/test-email" method="POST">
+                <button type="submit"
+                        class="w-full bg-zinc-800 hover:bg-zinc-700 text-cream font-semibold py-3 rounded-xl active:scale-95 transition-all">
+                    Manda un'email di prova
+                </button>
+            </form>
+            {% endif %}
+        </div>
+    </section>
+</div>
+{% endblock %}

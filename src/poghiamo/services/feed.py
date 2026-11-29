@@ -75,6 +75,12 @@ def annotate(events, *, last_seen, saved_ids, user=None):
     return events
 
 
+def unplaced_events(db):
+    """Upcoming events whose province and region could not be resolved: the
+    area filter hides them from everyone who has set zones."""
+    return _load(db, Event.region.is_(None) & (Event.date >= dt.date.today()), Event.date.asc())
+
+
 def feed_events(db, user, all_italy: bool = False):
     """Upcoming events for the user's followed artists, area-filtered by default."""
     ids = followed_artist_ids(db, user)

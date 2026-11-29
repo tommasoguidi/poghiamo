@@ -13,7 +13,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session, joinedload
 from starlette.middleware.sessions import SessionMiddleware
 
-from poghiamo.config import SECRET_KEY, SESSION_HTTPS_ONLY, WEBAPP_URL
+from poghiamo.config import HOME_PROBE_MINUTES, SECRET_KEY, SESSION_HTTPS_ONLY, WEBAPP_URL
 from poghiamo.database.engine import get_db, init_db
 from poghiamo.database.models import (
     Artist,
@@ -25,7 +25,7 @@ from poghiamo.database.models import (
     User,
 )
 from poghiamo import geo
-from poghiamo.services import artist_search, feed, password_reset
+from poghiamo.services import artist_search, feed, home_probe, notify, password_reset
 from poghiamo.services.source_health import ago_it, source_health
 from poghiamo.webapp.auth import (
     PASSWORD_ERRORS,
@@ -121,6 +121,7 @@ def _it_month(d):
 templates.env.filters["it_date"] = _it_date
 templates.env.filters["it_month"] = _it_month
 templates.env.filters["it_ago"] = ago_it
+templates.env.filters["local_time"] = home_probe.local_time
 
 
 @app.exception_handler(RedirectToLogin)
@@ -805,16 +806,6 @@ def _sources_summary(sources: list[dict], unplaced: int = 0) -> dict:
     return {"state": "ok", "label": "tutto ok"}
 
 
-def _unplaced_events(db) -> list[Event]:
-    """Upcoming events whose province and region could not be resolved: the
-    area filter hides them from everyone who has set zones."""
-    return (
-        db.query(Event)
-        .options(joinedload(Event.artist), joinedload(Event.sources))
-        .filter(Event.region.is_(None), Event.date >= datetime.now().date())
-        .order_by(Event.date)
-        .all()
-    )
 
 
 def _active_invites_query(db):
@@ -836,7 +827,8 @@ def settings_page(
         admin = {
             "invites": _active_invites_query(db).filter(InviteToken.used_by.is_(None)).count(),
             "users": db.query(User).count(),
-            "sources": _sources_summary(source_health(db), len(_unplaced_events(db))),
+            "sources": _sources_summary(source_health(db), len(feed.unplaced_events(db))),
+            "home": home_probe.status(db),
         }
     return templates.TemplateResponse(
         request=request,
@@ -922,8 +914,71 @@ def admin_sources_page(
     return templates.TemplateResponse(
         request=request,
         name="admin_sources.html",
-        context={"user": user, "sources": source_health(db), "unplaced": _unplaced_events(db)},
+        context={"user": user, "sources": source_health(db), "unplaced": feed.unplaced_events(db)},
     )
+
+
+@app.get("/settings/admin/home", response_class=HTMLResponse)
+def admin_home_page(
+    request: Request, db: Session = Depends(get_db), user: User = Depends(require_admin)
+):
+    now = feed.now_utc_naive()
+    rockol = next((s for s in source_health(db) if s["name"] == "rockol"), None)
+    return templates.TemplateResponse(
+        request=request,
+        name="admin_home.html",
+        context={
+            "user": user,
+            "configured": home_probe.configured(),
+            "status": home_probe.status(db, now),
+            # Results of "Verifica ora" and "Email di prova", shown once.
+            "check": request.session.pop("home_check", None),
+            "mail_check": request.session.pop("mail_check", None),
+            "uptime_day": home_probe.uptime(db, now - timedelta(days=1)),
+            "uptime_week": home_probe.uptime(db, now - timedelta(days=7)),
+            "strip": home_probe.hourly_strip(db, now),
+            "incidents": home_probe.incidents(db),
+            "rockol_notes": rockol["notes"] if rockol else [],
+            "mail_enabled": notify.enabled(),
+            "mail_to": notify.recipient(),
+            "probe_minutes": HOME_PROBE_MINUTES,
+            "down_after": home_probe.DOWN_AFTER,
+        },
+    )
+
+
+@app.post("/admin/home/probe")
+def admin_home_probe(
+    request: Request, db: Session = Depends(get_db), user: User = Depends(require_admin)
+):
+    """Probe the home PC right now. Stored as manual: shown, never alerted on."""
+    if home_probe.configured():
+        result = home_probe.probe()
+        home_probe.record(db, result, manual=True)
+        db.commit()
+        request.session["home_check"] = {
+            "ok": result.ok,
+            "step": result.step,
+            "latency_ms": result.latency_ms,
+            "error": result.error,
+        }
+    return RedirectResponse("/settings/admin/home", status_code=303)
+
+
+@app.post("/admin/home/test-email")
+def admin_test_email(request: Request, user: User = Depends(require_admin)):
+    if not notify.enabled():
+        request.session["mail_check"] = {"ok": False, "error": "SMTP non configurato nel .env"}
+    else:
+        try:
+            notify.send(
+                "email di prova",
+                "Se leggi questa email, gli avvisi sul PC di casa e il resoconto del lunedì arriveranno qui.",
+            )
+            request.session["mail_check"] = {"ok": True}
+        except Exception as exc:
+            request.session["mail_check"] = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:300]}
+    return RedirectResponse("/settings/admin/home", status_code=303)
 
 
 @app.post("/settings/regions")

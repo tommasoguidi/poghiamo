@@ -2,7 +2,12 @@
 """Long-running scheduler container.
 
 Jobs:
-  - nightly SQLite backup, then removal of expired password reset links;
+  - nightly SQLite backup, then removal of expired password reset links and of
+    home probes older than 30 days;
+  - every HOME_PROBE_MINUTES, in its own thread so long jobs cannot delay it: a
+    probe of the home PC, with an email to the owner when it goes offline or
+    comes back (services.home_probe, services.notify);
+  - on Monday at 09:00, the weekly ops report email;
   - nightly DICE slug resolution from DICE's artist sitemap, when due;
   - the events scans, the only place where the app talks to the event sources,
     one artist at a time in two lanes: newly added artists within seconds, and
@@ -10,11 +15,17 @@ Jobs:
 """
 
 import logging
+import threading
 import time
 
 import schedule
 
-from poghiamo.config import NEW_ARTIST_POLL_SECONDS, REFRESH_EVERY_MINUTES, SCAN_INTERVAL_DAYS
+from poghiamo.config import (
+    HOME_PROBE_MINUTES,
+    NEW_ARTIST_POLL_SECONDS,
+    REFRESH_EVERY_MINUTES,
+    SCAN_INTERVAL_DAYS,
+)
 from poghiamo.services.backup import backup_database, todays_backup_path
 
 logging.basicConfig(
@@ -33,19 +44,70 @@ def run_backup():
 
 def run_purge_reset_links():
     """The privacy notice promises reset links are gone after 72 hours, also the
-    ones nobody used."""
+    ones nobody used. Old home probes go in the same nightly pass."""
     from poghiamo.database.engine import SessionLocal
-    from poghiamo.services import password_reset
+    from poghiamo.services import home_probe, password_reset
 
     db = SessionLocal()
     try:
         removed = password_reset.purge_expired(db)
+        probes = home_probe.prune(db)
         db.commit()
         if removed:
             logger.info(f"Removed {removed} expired password reset link(s).")
+        if probes:
+            logger.info(f"Removed {probes} home probe(s) older than {home_probe.KEEP_DAYS} days.")
     except Exception as e:
         db.rollback()
-        logger.error(f"Reset link cleanup failed: {e}", exc_info=True)
+        logger.error(f"Nightly cleanup failed: {e}", exc_info=True)
+    finally:
+        db.close()
+
+
+def run_home_probe():
+    """Probe the home PC once, record it, and email what changed."""
+    from poghiamo.database.engine import SessionLocal
+    from poghiamo.services import home_probe, notify
+
+    result = home_probe.probe()
+    db = SessionLocal()
+    try:
+        home_probe.record(db, result)
+        db.commit()
+        notify.send_pending(db)
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        logger.error(f"Home probe failed: {e}", exc_info=True)
+    finally:
+        db.close()
+
+
+def _home_probe_loop(stop: threading.Event):
+    # The web container creates new tables at startup; at a deploy both start
+    # together, so give it a minute before the first write.
+    stop.wait(60)
+    while not stop.is_set():
+        try:
+            run_home_probe()
+        except Exception as e:  # never let the thread die
+            logger.error(f"Home probe loop: {e}", exc_info=True)
+        stop.wait(HOME_PROBE_MINUTES * 60)
+
+
+def run_weekly_report():
+    from poghiamo.database.engine import SessionLocal
+    from poghiamo.services import notify, ops_report
+
+    db = SessionLocal()
+    try:
+        ops_report.queue(db)
+        db.commit()
+        notify.send_pending(db)
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        logger.error(f"Weekly report failed: {e}", exc_info=True)
     finally:
         db.close()
 
@@ -124,6 +186,18 @@ def main():
     # are trickled through the refresh lane, not caught up in one burst.
     schedule.every(NEW_ARTIST_POLL_SECONDS).seconds.do(_guarded, run_new_artist)
     schedule.every(REFRESH_EVERY_MINUTES).minutes.do(_guarded, run_refresh)
+    schedule.every().monday.at("09:00").do(run_weekly_report)
+
+    from poghiamo.services import home_probe, notify
+
+    if home_probe.configured():
+        threading.Thread(
+            target=_home_probe_loop, args=(threading.Event(),), name="home-probe", daemon=True
+        ).start()
+        logger.info(
+            f"Home probe every {HOME_PROBE_MINUTES} min; ops email "
+            + ("on." if notify.enabled() else "off (SMTP_USER/SMTP_PASSWORD empty).")
+        )
 
     if not todays_backup_path().exists():
         logger.info("No backup for today yet: taking one now.")

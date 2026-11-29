@@ -47,6 +47,14 @@ hand. The link is valid 72 hours and shown only once. An admin locked out of
 their own account gets a link on the server:
 `docker compose exec web poghiamo-admin reset-link <username>`.
 
+Home PC monitoring: with `ROCKOL_PROXY_URL` set, the scheduler probes the home
+PC every `HOME_PROBE_MINUTES` (Impostazioni › PC di casa shows the state, the
+last 24 hours and a "Verifica ora" button). To get an email when it goes
+offline or comes back, plus a weekly report on Monday, put a Gmail address in
+`SMTP_USER` and an app password (https://myaccount.google.com/apppasswords,
+needs 2-step verification) in `SMTP_PASSWORD`, then `docker compose up -d`.
+The page has a "Manda un'email di prova" button.
+
 Nightly gzip'd SQLite backups land in the `backup-data` volume with two weeks
 of retention (plus a catch-up backup at scheduler start if today's is missing).
 They live on the same disk as the database: they protect against application

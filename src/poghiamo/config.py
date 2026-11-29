@@ -54,6 +54,17 @@ SCRAPER_USER_AGENT: str = os.getenv(
 # plain GET, so the request exits from the residential line, and ZenRows becomes
 # the fallback. Empty = no home path.
 ROCKOL_PROXY_URL: str = os.getenv("ROCKOL_PROXY_URL", "").strip()
+# Minutes between two probes of the home PC (tunnel + proxy + home line), done
+# by the scheduler whenever ROCKOL_PROXY_URL is set.
+HOME_PROBE_MINUTES: int = int(os.getenv("HOME_PROBE_MINUTES", 5))
+# Ops email to the owner (home PC offline/online, weekly report). Gmail works
+# with an app password; both empty = no email, the admin page still shows all.
+SMTP_HOST: str = os.getenv("SMTP_HOST", "smtp.gmail.com")
+SMTP_PORT: int = int(os.getenv("SMTP_PORT", 587))
+SMTP_USER: str = os.getenv("SMTP_USER", "").strip()
+SMTP_PASSWORD: str = os.getenv("SMTP_PASSWORD", "").replace(" ", "")
+# Recipient; empty = SMTP_USER itself.
+ALERT_EMAIL_TO: str = os.getenv("ALERT_EMAIL_TO", "").strip()
 # Hours to keep the home line away from rockol after rockol blocks it.
 ROCKOL_HOME_COOLDOWN_HOURS: float = float(os.getenv("ROCKOL_HOME_COOLDOWN_HOURS", 6))
 # ZenRows key for the rockol fetch (rented residential proxy + JS render, which
