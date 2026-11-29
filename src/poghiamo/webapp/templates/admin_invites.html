@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+
+{% block header %}
+{% import "_settings_ui.html" as ui %}
+{{ ui.back_header("Inviti") }}
+{% endblock %}
+
+{% block content %}
+<div class="max-w-3xl mx-auto px-5 pt-5 pb-8 space-y-6">
+
+    <div class="space-y-3">
+        <p class="px-1 text-sm text-zinc-400">Ogni invito vale per una persona e scade dopo 7 giorni. Copia il codice o condividi il link.</p>
+        <form action="/admin/tokens/generate" method="POST">
+            <button type="submit"
+                    class="w-full bg-primary hover:bg-rose-600 text-white font-semibold py-3 rounded-xl active:scale-95 transition-all">
+                Genera nuovo invito
+            </button>
+        </form>
+    </div>
+
+    <section class="space-y-2">
+        <h2 class="px-1 text-xs font-semibold uppercase tracking-wider text-zinc-400">Ultimi 7 giorni</h2>
+        {% if invite_tokens %}
+        <ul class="bg-card rounded-2xl border border-zinc-800 overflow-hidden divide-y divide-zinc-800">
+            {% for t in invite_tokens %}
+            {% if t.used_by %}
+            <li class="min-h-[52px] px-4 flex items-center justify-between gap-3">
+                <code class="text-zinc-400">{{ t.token }}</code>
+                <span class="text-xs text-emerald-400">usato</span>
+            </li>
+            {% else %}
+            {% set url = webapp_url ~ "/signup?invite=" ~ t.token %}
+            <li class="px-4 pt-3.5 pb-1">
+                <code class="text-cream">{{ t.token }}</code>
+                <div class="text-xs text-zinc-400 break-all mt-1">{{ url }}</div>
+                <div class="flex items-center -ml-2.5">
+                    <button type="button" data-text="{{ t.token }}" onclick="copyText(this.dataset.text, this)"
+                            class="min-h-[44px] px-2.5 text-sm text-zinc-300 hover:text-primary transition-colors">Copia</button>
+                    <button type="button" data-url="{{ url }}" onclick="shareLink(this.dataset.url, 'Ti ho invitato su poghiamo', this)"
+                            class="min-h-[44px] px-2.5 text-sm text-zinc-300 hover:text-primary transition-colors">Condividi</button>
+                    <form action="/admin/tokens/{{ t.id }}/revoke" method="POST" class="ml-auto">
+                        <button type="submit" data-confirm="Revocare l'invito {{ t.token }}? Il link smette di funzionare."
+                                data-confirm-label="Revoca" data-confirm-danger
+                                class="min-h-[44px] px-2.5 text-sm text-red-400 hover:text-red-300 transition-colors">Revoca</button>
+                    </form>
+                </div>
+            </li>
+            {% endif %}
+            {% endfor %}
+        </ul>
+        {% else %}
+        <p class="px-1 text-sm text-zinc-400">Nessun invito negli ultimi 7 giorni.</p>
+        {% endif %}
+    </section>
+</div>
+{% include "_share.html" %}
+{% include "_confirm.html" %}
+{% endblock %}

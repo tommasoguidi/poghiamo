@@ -146,10 +146,12 @@ def test_settings_shows_source_health_to_admins_only(client, db):
     db.commit()
 
     login(client, "admin", "testpass123")
-    page = client.get("/settings").text
-    assert "Stato delle sorgenti" in page
+    # The index row carries a one-line summary, the page the details.
+    assert "1 con errori" in client.get("/settings").text
+    page = client.get("/settings/admin/sources").text
     assert "DICE" in page and "Ticketmaster" in page and "rockol" in page
 
     client.post("/logout")
     login(client, "bob", "testpass123")
     assert "Stato delle sorgenti" not in client.get("/settings").text
+    assert client.get("/settings/admin/sources").status_code == 403

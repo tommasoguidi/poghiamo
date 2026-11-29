@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+
+{% block header %}
+{% import "_settings_ui.html" as ui %}
+{{ ui.back_header("Utenti") }}
+{% endblock %}
+
+{% block content %}
+<div class="max-w-3xl mx-auto px-5 pt-5 pb-8 space-y-6">
+
+    {% if error %}
+    <div class="px-4 py-3 bg-red-500/10 border border-red-500/30 rounded-xl text-red-400 text-sm">{{ error }}</div>
+    {% endif %}
+
+    {% if reset_link %}
+    <div class="px-4 pt-3.5 pb-1 bg-primary/10 border border-primary/30 rounded-2xl text-sm">
+        <p class="text-cream">Link di reset per <span class="font-semibold">{{ reset_link.username }}</span>, valido 72 ore.</p>
+        <p class="text-xs text-zinc-300 mt-1">Lo vedi solo adesso: mandalo subito. Se lo perdi, generane un altro.</p>
+        <div class="text-xs text-zinc-400 break-all mt-2">{{ reset_link.url }}</div>
+        <div class="flex items-center -ml-2.5">
+            <button type="button" data-text="{{ reset_link.url }}" onclick="copyText(this.dataset.text, this)"
+                    class="min-h-[44px] px-2.5 text-sm text-cream hover:text-primary transition-colors">Copia</button>
+            <button type="button" data-url="{{ reset_link.url }}"
+                    onclick="shareLink(this.dataset.url, 'Ecco il link per scegliere una nuova password su poghiamo', this)"
+                    class="min-h-[44px] px-2.5 text-sm text-cream hover:text-primary transition-colors">Condividi</button>
+        </div>
+    </div>
+    {% endif %}
+
+    <p class="px-1 text-sm text-zinc-400">
+        Un link di reset permette di scegliere una nuova password: vale 72 ore e una volta sola.
+        Eliminare un account cancella anche tutto ciò che gli appartiene.
+    </p>
+
+    <section class="space-y-2">
+        <h2 class="px-1 text-xs font-semibold uppercase tracking-wider text-zinc-400">Registrati</h2>
+        {% if all_users %}
+        <ul class="bg-card rounded-2xl border border-zinc-800 overflow-hidden divide-y divide-zinc-800">
+            {% for u in all_users %}
+            <li class="min-h-[52px] pl-4 pr-1.5 flex items-center gap-1">
+                <span class="flex-1 min-w-0 truncate text-[15px] text-cream">{{ u.username }}{% if u.is_admin %} <span class="text-xs text-primary">admin</span>{% endif %}</span>
+                <form action="/admin/users/{{ u.id }}/reset-link" method="POST">
+                    <input type="hidden" name="password">
+                    <button type="submit" data-confirm-password data-confirm-label="Crea link"
+                            data-confirm="Creare un link di reset per {{ u.username }}? Un link precedente smette di valere."
+                            class="min-h-[44px] px-2.5 text-sm text-zinc-300 hover:text-primary transition-colors">Link reset</button>
+                </form>
+                <form action="/admin/users/{{ u.id }}/delete" method="POST">
+                    <input type="hidden" name="password">
+                    <button type="submit" data-confirm-password data-confirm-label="Elimina" data-confirm-danger
+                            data-confirm="Eliminare l'account di {{ u.username }} e tutto ciò che gli appartiene?"
+                            class="min-h-[44px] px-2.5 text-sm text-red-400 hover:text-red-300 transition-colors">Elimina</button>
+                </form>
+            </li>
+            {% endfor %}
+        </ul>
+        {% else %}
+        <p class="px-1 text-sm text-zinc-400">Nessun altro utente registrato.</p>
+        {% endif %}
+    </section>
+</div>
+{% include "_share.html" %}
+{% include "_confirm.html" %}
+{% endblock %}

@@ -1,0 +1,18 @@
+<script>
+// Copia and Condividi on invite and reset links.
+function copyText(text, btn) {
+    navigator.clipboard.writeText(text).then(function () {
+        var orig = btn.textContent;
+        btn.textContent = "Copiato!";
+        setTimeout(function () { btn.textContent = orig; }, 1500);
+    });
+}
+// The share sheet on phones, the clipboard elsewhere.
+function shareLink(url, text, btn) {
+    if (navigator.share) {
+        navigator.share({ title: "poghiamo", text: text, url: url }).catch(function () {});
+    } else {
+        copyText(url, btn);
+    }
+}
+</script>

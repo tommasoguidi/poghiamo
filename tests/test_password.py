@@ -41,9 +41,9 @@ def admin_reset_link(client, user_id, password="testpass123"):
 
 
 def link_token(client) -> str:
-    """Read the once-shown reset link off the settings page."""
-    match = re.search(r"/reset\?token=([A-Za-z0-9_-]+)", client.get("/settings").text)
-    assert match, "no reset link on the settings page"
+    """Read the once-shown reset link off the admin users page."""
+    match = re.search(r"/reset\?token=([A-Za-z0-9_-]+)", client.get("/settings/admin/users").text)
+    assert match, "no reset link on the users page"
     return match.group(1)
 
 
@@ -66,30 +66,30 @@ def test_change_password(client, db):
     alice = make_user(db, username="alice", password="testpass123")
     login(client, "alice", "testpass123")
     resp = change(client, "testpass123", "brandnew1")
-    assert resp.headers["location"] == "/settings?pw=ok#password"
+    assert resp.headers["location"] == "/settings/password?pw=ok"
     db.refresh(alice)
     assert verify_password("brandnew1", alice.hashed_password)
-    assert "Password cambiata" in client.get("/settings?pw=ok").text
+    assert "Password cambiata" in client.get("/settings/password?pw=ok").text
 
 
 def test_change_password_wrong_current_changes_nothing(client, db):
     alice = make_user(db, username="alice", password="testpass123")
     login(client, "alice", "testpass123")
     resp = change(client, "nope-nope", "brandnew1")
-    assert resp.headers["location"] == "/settings?pw=wrong#password"
+    assert resp.headers["location"] == "/settings/password?pw=wrong"
     db.refresh(alice)
     assert verify_password("testpass123", alice.hashed_password)
-    assert "Password attuale errata" in client.get("/settings?pw=wrong").text
+    assert "Password attuale errata" in client.get("/settings/password?pw=wrong").text
 
 
 def test_change_password_validation(client, db):
     make_user(db, username="alice", password="testpass123")
     login(client, "alice", "testpass123")
     assert change(client, "testpass123", "brandnew1", "different1").headers["location"].endswith(
-        "pw=mismatch#password"
+        "pw=mismatch"
     )
-    assert change(client, "testpass123", "short").headers["location"].endswith("pw=short#password")
-    assert change(client, "testpass123", "é" * 40).headers["location"].endswith("pw=long#password")
+    assert change(client, "testpass123", "short").headers["location"].endswith("pw=short")
+    assert change(client, "testpass123", "é" * 40).headers["location"].endswith("pw=long")
 
 
 def test_change_password_logs_out_other_devices_only(client, db):
@@ -153,10 +153,10 @@ def test_reset_link_flow(client, db):
 
         login(client, "admin", "testpass123")
         resp = admin_reset_link(client, bob.id)
-        assert resp.headers["location"] == "/settings#utenti"
+        assert resp.headers["location"] == "/settings/admin/users"
         token = link_token(client)
         # Shown once: a reload no longer has it.
-        assert "/reset?token=" not in client.get("/settings").text
+        assert "/reset?token=" not in client.get("/settings/admin/users").text
         # Only the hash is stored.
         row = db.query(PasswordResetToken).one()
         assert row.token_hash == hashlib.sha256(token.encode()).hexdigest()
@@ -187,7 +187,7 @@ def test_reset_link_needs_admin_password(client, db):
     bob = make_user(db, username="bob")
     login(client, "admin", "testpass123")
     resp = admin_reset_link(client, bob.id, password="nope")
-    assert resp.headers["location"] == "/settings?error=Password+errata"
+    assert resp.headers["location"] == "/settings/admin/users?e=password"
     assert db.query(PasswordResetToken).count() == 0
 
 

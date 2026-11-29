@@ -1,0 +1,62 @@
+{# Confirmation pop-up, replacing the browser's confirm(). A submit button with
+   data-confirm="question" asks before its form is sent; data-confirm-label sets
+   the confirm button's text, data-confirm-danger makes it red, and
+   data-confirm-password also asks for the user's password and copies it into
+   the form's hidden "password" input. #}
+<dialog id="confirm-dialog" aria-labelledby="confirm-message"
+        class="w-[calc(100%-2.5rem)] max-w-sm p-0 bg-card text-cream border border-zinc-800 rounded-2xl shadow-2xl backdrop:bg-black/70">
+    <form method="dialog" class="p-6 space-y-5">
+        <p id="confirm-message" class="text-base text-cream leading-relaxed"></p>
+        <div id="confirm-pw-wrap" class="space-y-1.5" hidden>
+            <label for="confirm-pw" class="block text-xs font-medium text-zinc-400 ml-1">La tua password</label>
+            <input type="password" id="confirm-pw" autocomplete="current-password"
+                   class="block w-full px-4 py-3 bg-zinc-900 border border-zinc-700 text-cream rounded-xl focus:ring-2 focus:ring-primary focus:border-transparent outline-none transition-all">
+        </div>
+        <div class="flex gap-3">
+            <button value="cancel" formnovalidate
+                    class="flex-1 bg-zinc-800 hover:bg-zinc-700 text-cream font-semibold py-3 rounded-xl active:scale-95 transition-all">Annulla</button>
+            <button value="ok" id="confirm-ok"
+                    class="flex-1 bg-primary hover:bg-rose-600 text-white font-semibold py-3 rounded-xl active:scale-95 transition-all">Conferma</button>
+        </div>
+    </form>
+</dialog>
+<script>
+(function () {
+    var dialog = document.getElementById("confirm-dialog");
+    var message = document.getElementById("confirm-message");
+    var pwWrap = document.getElementById("confirm-pw-wrap");
+    var pw = document.getElementById("confirm-pw");
+    var ok = document.getElementById("confirm-ok");
+    var OK_BASE = "flex-1 text-white font-semibold py-3 rounded-xl active:scale-95 transition-all ";
+    var pendingForm = null;
+
+    document.addEventListener("click", function (e) {
+        var btn = e.target.closest("[data-confirm]");
+        if (!btn || !btn.form) return;
+        e.preventDefault();
+        // The page's own required fields (e.g. Elimina account) come first.
+        if (!btn.form.reportValidity()) return;
+        pendingForm = btn.form;
+        var askPw = btn.hasAttribute("data-confirm-password");
+        message.textContent = btn.dataset.confirm;
+        ok.textContent = btn.dataset.confirmLabel || "Conferma";
+        ok.className = OK_BASE + (btn.hasAttribute("data-confirm-danger")
+            ? "bg-red-600 hover:bg-red-500" : "bg-primary hover:bg-rose-600");
+        pwWrap.hidden = !askPw;
+        pw.required = askPw;
+        pw.value = "";
+        dialog.returnValue = "";
+        dialog.showModal();
+        if (askPw) pw.focus();
+    });
+
+    // Annulla, Esc and Conferma all close the dialog; only Conferma sends.
+    dialog.addEventListener("close", function () {
+        var form = pendingForm;
+        pendingForm = null;
+        if (dialog.returnValue !== "ok" || !form) return;
+        if (pw.required) form.querySelector("input[name=password]").value = pw.value;
+        form.submit();
+    });
+})();
+</script>

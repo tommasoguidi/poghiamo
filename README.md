@@ -42,7 +42,7 @@ Updates: commit + push locally, `git pull` on the server,
 `docker compose up -d --build`.
 
 Forgotten passwords: there is no email, so an admin creates a reset link for
-the user from Impostazioni (Utenti registrati, "Link reset") and sends it by
+the user from Impostazioni › Utenti ("Link reset") and sends it by
 hand. The link is valid 72 hours and shown only once. An admin locked out of
 their own account gets a link on the server:
 `docker compose exec web poghiamo-admin reset-link <username>`.

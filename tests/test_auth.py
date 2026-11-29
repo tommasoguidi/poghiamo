@@ -168,7 +168,7 @@ def test_admin_delete_user_wrong_password_does_nothing(client, db):
     resp = client.post(
         f"/admin/users/{bob.id}/delete", data={"password": "nope"}, follow_redirects=False
     )
-    assert resp.headers["location"] == "/settings?error=Password+errata"
+    assert resp.headers["location"] == "/settings/admin/users?e=password"
     assert db.query(User).filter(User.username == "bob").first() is not None
 
 
@@ -197,7 +197,8 @@ def test_delete_account_wrong_password(client, db):
     make_user(db, username="bob", password="testpass123")
     login(client, "bob", "testpass123")
     resp = client.post("/account/delete", data={"password": "nope-nope"}, follow_redirects=False)
-    assert resp.status_code == 303
+    assert resp.headers["location"] == "/settings/delete?e=password"
+    assert "Password errata" in client.get(resp.headers["location"]).text
     assert db.query(User).filter(User.username == "bob").first() is not None
 
 
@@ -222,8 +223,8 @@ def test_cannot_delete_last_admin(client, db):
     resp = client.post(
         "/account/delete", data={"password": "testpass123"}, follow_redirects=False
     )
-    assert resp.status_code == 303
-    assert "error=" in resp.headers["location"]
+    assert resp.headers["location"] == "/settings/delete?e=last_admin"
+    assert "ultimo admin" in client.get(resp.headers["location"]).text
     assert db.query(User).filter(User.username == "admin").first() is not None
 
 

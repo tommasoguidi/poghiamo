@@ -55,7 +55,7 @@
     {% set tab = 'concerti' if p == '/' else
                  'artisti' if p.startswith('/artists') else
                  'calendario' if p == '/calendario' else
-                 'impostazioni' if p == '/settings' else '' %}
+                 'impostazioni' if p.startswith('/settings') else '' %}
 {% endif %}
 <header id="app-header" class="sticky top-0 z-50 bg-background border-b border-zinc-800"
         style="padding-top: env(safe-area-inset-top);">
