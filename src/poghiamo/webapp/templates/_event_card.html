@@ -23,11 +23,11 @@
         <div class="text-sm text-cream mt-0.5">{{ e.date | it_date }}{% if e.time %} · {{ "%02d:%02d"|format(e.time.hour, e.time.minute) }}{% endif %}</div>
         {# Desktop: venue · location on one line. Mobile: two lines, so a long venue never hides the location. #}
         <div class="hidden md:block text-sm text-zinc-400 truncate">
-            {% if e.venue %}{{ e.venue }} · {% endif %}{{ e.city or "—" }}{% if e.region %} ({{ e.region }}){% endif %}
+            {% if e.venue %}{{ e.venue }} · {% endif %}{{ e.city or "—" }}{% if e.province %} ({{ e.province }}){% endif %}
         </div>
         <div class="md:hidden text-sm text-zinc-400">
             {% if e.venue %}<div class="truncate">{{ e.venue }}</div>{% endif %}
-            <div class="truncate">{{ e.city or "—" }}{% if e.region %} ({{ e.region }}){% endif %}</div>
+            <div class="truncate">{{ e.city or "—" }}{% if e.province %} ({{ e.province }}){% endif %}</div>
         </div>
 
         <div class="flex items-center gap-3 mt-2 flex-wrap">
