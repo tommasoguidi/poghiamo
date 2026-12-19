@@ -20,6 +20,7 @@ from poghiamo.config import SOURCE_TIMEOUT_SECONDS
 from poghiamo.database.models import Artist, Event, EventSource, Follow, ScanLog
 from poghiamo.sources import enabled_adapters
 from poghiamo.sources.base import ArtistRef, FetchResult, normalize_city, resolve_area
+from poghiamo.sources.dice import REFRESH_FIRST
 from poghiamo.sources.ticketmaster import TicketmasterAdapter
 
 logger = logging.getLogger(__name__)
@@ -151,6 +152,20 @@ def _maybe_cache_tm_id(db, artist, adapters):
         pass  # non-fatal; retried next scan
 
 
+def _announces_nothing(artist: Artist) -> bool:
+    """Whether the dates this scan finds for the first time are old news.
+
+    True for the artist's first scan: those dates were announced before we knew
+    the artist. Also true for the rescan that follows a DICE match, which
+    resolve_slugs marks with REFRESH_FIRST: it reads a source never asked before,
+    so its DICE-only dates can be months old and must not be pushed as new."""
+    last = artist.last_scanned_at
+    if last is None:
+        return True
+    # SQLite hands back naive datetimes, a fresh assignment may be aware.
+    return last.replace(tzinfo=None) <= REFRESH_FIRST
+
+
 def _upsert_events(db, artist: Artist, scraped: list) -> None:
     """Collapse scraped events onto canonical Events and record one EventSource
     per source. Dedup key is (artist, date): the same artist almost never plays
@@ -160,6 +175,7 @@ def _upsert_events(db, artist: Artist, scraped: list) -> None:
     events are stored; past dates are ignored at ingestion."""
     today = dt.date.today()
     now = dt.datetime.now(dt.timezone.utc)
+    quiet = _announces_nothing(artist)
     # EventSource rows touched in THIS call, keyed by (event_id, source). The
     # session has autoflush off, so a plain SELECT would not see a sibling
     # EventSource added earlier in this same loop. Without this, a source that
@@ -197,9 +213,7 @@ def _upsert_events(db, artist: Artist, scraped: list) -> None:
                 title=ev.title,
                 first_seen_at=now,
                 last_seen_at=now,
-                # Dates found by the artist's first scan were announced before we
-                # knew the artist: not news, so never pushed as new.
-                quiet=artist.last_scanned_at is None,
+                quiet=quiet,
             )
             db.add(event)
             db.flush()

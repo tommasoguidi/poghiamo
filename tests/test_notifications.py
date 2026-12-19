@@ -266,6 +266,47 @@ def test_first_scan_dates_are_quiet(db, fan, monkeypatch):
     assert [(e.date - dt.date.today()).days for e in db.query(Event).filter(~Event.quiet)] == [50]
 
 
+def test_rescan_after_dice_match_is_quiet(db, fan, monkeypatch):
+    """The night after a follow, the DICE crawl finds the artist's slug and asks
+    for a rescan (REFRESH_FIRST). Dates only DICE knows are old news then, not
+    new concerts; a date that appears on a later scan is news again."""
+    from poghiamo.sources.dice import REFRESH_FIRST
+
+    user, artist = fan
+
+    class Fake:
+        name = "dice"
+        enabled = True
+
+        def __init__(self, events):
+            self.events = events
+
+        def fetch(self, ref):
+            return self.events
+
+    def date(days):
+        return ScrapedEvent(source="dice", date=dt.date.today() + dt.timedelta(days=days),
+                            city="Firenze", province="FI")
+
+    monkeypatch.setattr(pipeline, "enabled_adapters", lambda: [Fake([])])
+    pipeline.scan_artist(db, artist)  # first scan, before DICE knew the artist
+    db.commit()
+    artist.last_scanned_at = REFRESH_FIRST  # what resolve_slugs does on a match
+    db.commit()
+    db.expire(artist)  # read it back from SQLite, naive, as the scheduler does
+    monkeypatch.setattr(pipeline, "enabled_adapters", lambda: [Fake([date(40)])])
+    pipeline.scan_artist(db, artist)
+    db.commit()
+    monkeypatch.setattr(pipeline, "enabled_adapters", lambda: [Fake([date(40), date(50)])])
+    pipeline.scan_artist(db, artist)
+    db.commit()
+
+    assert [(e.date - dt.date.today()).days for e in db.query(Event).filter(~Event.quiet)] == [50]
+    new = db.query(Event).filter(~Event.quiet).one()
+    notifications.collect(db, dt.datetime.now(dt.timezone.utc).replace(tzinfo=None))
+    assert _owed(db) == [("new_in_zone", new.id)]
+
+
 # --- settings page and routes ---
 
 
