@@ -102,6 +102,41 @@ def test_artists_page_has_one_search_box_for_filtering_and_adding(client, db):
     assert "I tuoi artisti (1)" in page
 
 
+def test_artists_with_dates_come_first_each_part_by_name(client, db):
+    import datetime as dt
+
+    from poghiamo.database.models import Event
+
+    user = _login_user(client, db)
+    today = dt.date.today()
+    dates = {"Zen Circus": today, "Calcutta": None, "Ásgeir": today + dt.timedelta(days=40),
+             "Baustelle": today - dt.timedelta(days=1), "Dente": None}
+    for name, date in dates.items():
+        artist = Artist(name=name, name_normalized=artist_search.normalize_name(name))
+        db.add(artist)
+        db.flush()
+        db.add(Follow(user_id=user.id, artist_id=artist.id))
+        if date is not None:
+            db.add(Event(artist_id=artist.id, date=date, city="Bologna", city_normalized="bologna"))
+    db.commit()
+
+    page = client.get("/artists").text
+    assert "I tuoi artisti (5)" in page
+    with_dates, without = page.split("Con date in arrivo (2)")[1].split("Senza date in arrivo (3)")
+    # A concert today still counts, yesterday's does not; accents do not move a name.
+    assert with_dates.index("Ásgeir") < with_dates.index("Zen Circus")
+    assert without.index("Baustelle") < without.index("Calcutta") < without.index("Dente")
+    assert "Zen Circus" not in without and "Baustelle" not in with_dates
+
+
+def test_one_part_alone_has_no_empty_twin(client, db):
+    _login_user(client, db)
+    client.post("/artists/add", data={"name": "Faccianuvola"}, follow_redirects=False)
+    page = client.get("/artists").text
+    assert "Senza date in arrivo (1)" in page
+    assert "Con date in arrivo" not in page
+
+
 def test_add_dedupes_across_users_and_free_text(client, db):
     _login_user(client, db)
     client.post(

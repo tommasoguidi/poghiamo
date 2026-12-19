@@ -616,6 +616,12 @@ def artists_page(
         .order_by(Artist.name_normalized)
         .all()
     )
+    # Artists with dates first, then the others, each part in name order.
+    upcoming = feed.artists_with_upcoming(db, [f.artist_id for f in follows])
+    groups = [
+        ("Con date in arrivo", [f for f in follows if f.artist_id in upcoming]),
+        ("Senza date in arrivo", [f for f in follows if f.artist_id not in upcoming]),
+    ]
     # Identity of already-followed artists, so the add-search can flag them.
     followed = {
         "deezer": [f.artist.deezer_id for f in follows if f.artist.deezer_id is not None],
@@ -624,6 +630,7 @@ def artists_page(
     context = {
         "user": user,
         "follows": follows,
+        "groups": groups,
         "followed": followed,
         "spotify_import": spotify_import.current_import(db, user),
     }

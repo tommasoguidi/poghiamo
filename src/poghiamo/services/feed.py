@@ -165,3 +165,12 @@ def group_by_month(events):
 def artist_events(db, artist_id: int):
     """All upcoming events for one artist (not area-filtered: it's the artist's page)."""
     return _load(db, (Event.artist_id == artist_id) & (Event.date >= dt.date.today()), Event.date.asc())
+
+
+def artists_with_upcoming(db, artist_ids) -> set[int]:
+    """The artists among these whose page lists at least one date, by the same
+    rule as artist_events."""
+    if not artist_ids:
+        return set()
+    query = select(Event.artist_id).where(Event.artist_id.in_(artist_ids), Event.date >= dt.date.today())
+    return set(db.scalars(query.distinct()))

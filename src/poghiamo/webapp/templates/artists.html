@@ -64,36 +64,41 @@
             </div>
         </div>
 
-        <ul class="space-y-3" id="followed-list">
-            {% for f in follows %}
-            <li class="flex items-center justify-between gap-4 bg-card border border-zinc-800 rounded-xl px-4 py-3 transition-shadow"
-                data-id="{{ f.artist.id }}" data-name="{{ f.artist.name|lower }}"
-                data-followed="{{ f.created_at.isoformat() if f.created_at else '' }}">
-                <div class="flex items-center gap-3 min-w-0">
-                    {% set picture = f.artist.image_url | img %}
-                    {% if picture %}
-                    <img src="{{ picture }}" alt="" class="w-10 h-10 rounded-full object-cover bg-zinc-800">
-                    {% else %}
-                    <div class="w-10 h-10 rounded-full bg-zinc-800 flex items-center justify-center text-zinc-400 font-bold">
-                        {{ f.artist.name[0]|upper }}
-                    </div>
-                    {% endif %}
-                    <div class="min-w-0">
-                        <a href="/artists/{{ f.artist.id }}" class="text-cream font-medium truncate hover:text-primary transition-colors block">{{ f.artist.name }}</a>
-                        <div class="text-xs text-zinc-500" data-artist-id="{{ f.artist.id }}"
-                             data-status="{{ f.artist.resolution_status }}">
-                            {% if f.artist.resolution_status == 'pending' %}identificazione in corso…
-                            {% elif f.artist.resolution_status == 'unmatched' %}da verificare
-                            {% elif f.artist.country %}{{ f.artist.country }}{% endif %}
+        {% for title, group in groups if group %}
+        <div class="space-y-3{{ ' pt-3' if not loop.first }}">
+            <h3 class="text-sm font-medium text-zinc-400">{{ title }} ({{ group|length }})</h3>
+            <ul class="space-y-3" data-followed-list>
+                {% for f in group %}
+                <li class="flex items-center justify-between gap-4 bg-card border border-zinc-800 rounded-xl px-4 py-3 transition-shadow"
+                    data-id="{{ f.artist.id }}" data-name="{{ f.artist.name_normalized }}"
+                    data-followed="{{ f.created_at.isoformat() if f.created_at else '' }}">
+                    <div class="flex items-center gap-3 min-w-0">
+                        {% set picture = f.artist.image_url | img %}
+                        {% if picture %}
+                        <img src="{{ picture }}" alt="" class="w-10 h-10 rounded-full object-cover bg-zinc-800">
+                        {% else %}
+                        <div class="w-10 h-10 rounded-full bg-zinc-800 flex items-center justify-center text-zinc-400 font-bold">
+                            {{ f.artist.name[0]|upper }}
+                        </div>
+                        {% endif %}
+                        <div class="min-w-0">
+                            <a href="/artists/{{ f.artist.id }}" class="text-cream font-medium truncate hover:text-primary transition-colors block">{{ f.artist.name }}</a>
+                            <div class="text-xs text-zinc-500" data-artist-id="{{ f.artist.id }}"
+                                 data-status="{{ f.artist.resolution_status }}">
+                                {% if f.artist.resolution_status == 'pending' %}identificazione in corso…
+                                {% elif f.artist.resolution_status == 'unmatched' %}da verificare
+                                {% elif f.artist.country %}{{ f.artist.country }}{% endif %}
+                            </div>
                         </div>
                     </div>
-                </div>
-                <form action="/artists/{{ f.artist.id }}/unfollow" method="POST" class="shrink-0">
-                    <button type="submit" class="text-xs text-zinc-400 hover:text-red-400 transition-colors px-2 py-2 -mr-2">Non seguire più</button>
-                </form>
-            </li>
-            {% endfor %}
-        </ul>
+                    <form action="/artists/{{ f.artist.id }}/unfollow" method="POST" class="shrink-0">
+                        <button type="submit" class="text-xs text-zinc-400 hover:text-red-400 transition-colors px-2 py-2 -mr-2">Non seguire più</button>
+                    </form>
+                </li>
+                {% endfor %}
+            </ul>
+        </div>
+        {% endfor %}
         {% if not spotify_import %}
         <div class="text-center pt-2">
             <a href="/artists/import" class="inline-block text-sm text-zinc-400 hover:text-primary transition-colors px-3 py-2">Importa artisti da Spotify</a>
@@ -145,7 +150,7 @@ function isFollowed(r) {
     const phone = window.matchMedia("(max-width: 767px)");
 
     // The followed artists, read once from the list on the page.
-    const FOLLOWED = Array.from(document.querySelectorAll("#followed-list > li")).map(function (li) {
+    const FOLLOWED = Array.from(document.querySelectorAll("[data-followed-list] > li")).map(function (li) {
         const img = li.querySelector("img");
         return { id: li.dataset.id, name: li.querySelector("a").textContent.trim(), image: img ? img.src : null };
     });
@@ -387,14 +392,13 @@ function isFollowed(r) {
 
     // Back from adding (?added=<id>): point at the new artist, then drop the
     // parameter so a reload doesn't do it again.
-    const list = document.getElementById("followed-list");
     const params = new URLSearchParams(location.search);
     const added = params.get("added");
     if (added) {
         params.delete("added");
         const rest = params.toString();
         history.replaceState(null, "", location.pathname + (rest ? "?" + rest : "") + location.hash);
-        const li = list && list.querySelector('[data-id="' + CSS.escape(added) + '"]');
+        const li = document.querySelector('[data-followed-list] > [data-id="' + CSS.escape(added) + '"]');
         if (li) {
             li.classList.add("ring-2", "ring-primary");
             li.scrollIntoView({ block: "center" });
@@ -437,10 +441,11 @@ function isFollowed(r) {
 })();
 
 // Tri-state client-side sort: each button cycles off -> asc -> desc -> off.
+// Each part of the list (with dates, without) is sorted on its own.
 (function () {
-    var list = document.getElementById("followed-list");
-    if (!list) return;
-    var original = Array.from(list.children);
+    var lists = Array.from(document.querySelectorAll("[data-followed-list]"));
+    if (!lists.length) return;
+    var original = lists.map(function (list) { return Array.from(list.children); });
     var state = { name: 0, followed: 0 };   // 0 off, 1 asc, 2 desc
     var LABELS = { name: "Nome", followed: "Aggiunti" };
 
@@ -455,14 +460,14 @@ function isFollowed(r) {
             btn.className = "px-3 py-1.5 rounded-full transition-colors " +
                 (state[k] ? "bg-primary/10 text-rose-300" : "text-zinc-400 hover:text-cream");
         });
-        if (next === 0) { original.forEach(function (li) { list.appendChild(li); }); return; }
-        var items = Array.from(list.children);
-        items.sort(function (a, b) {
-            var av = a.dataset[key] || "", bv = b.dataset[key] || "";
-            var cmp = av < bv ? -1 : av > bv ? 1 : 0;
-            return next === 1 ? cmp : -cmp;
+        lists.forEach(function (list, i) {
+            var items = next === 0 ? original[i] : Array.from(list.children).sort(function (a, b) {
+                var av = a.dataset[key] || "", bv = b.dataset[key] || "";
+                var cmp = av < bv ? -1 : av > bv ? 1 : 0;
+                return next === 1 ? cmp : -cmp;
+            });
+            items.forEach(function (li) { list.appendChild(li); });
         });
-        items.forEach(function (li) { list.appendChild(li); });
     };
 })();
 </script>
