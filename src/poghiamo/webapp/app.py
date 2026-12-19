@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import requests
-from fastapi import BackgroundTasks, Depends, FastAPI, Form, Request
+from fastapi import Depends, FastAPI, Form, Request
 from pydantic import BaseModel, Field
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -43,6 +43,7 @@ from poghiamo.services import (
     password_reset,
     pipeline,
 )
+from poghiamo.services.follows import follow_artist
 from poghiamo.services.source_health import ago_it, source_health
 from poghiamo.webapp.auth import (
     PASSWORD_ERRORS,
@@ -413,7 +414,6 @@ def calendario(
 
 @app.post("/events/create")
 def add_custom_event(
-    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     user: User = Depends(require_user),
     artist_name: str = Form(...),
@@ -434,31 +434,9 @@ def add_custom_event(
     if not artist_name or not city:
         return RedirectResponse("/calendario?error=Artista,+data+e+città+sono+obbligatori", status_code=303)
 
-    # Find or create the artist, and follow it (reuse the manual-add path's rules).
-    normalized = artist_search.normalize_name(artist_name)
-    artist = None
-    if deezer_id is not None:
-        artist = db.query(Artist).filter(Artist.deezer_id == deezer_id).first()
-    if artist is None:
-        artist = db.query(Artist).filter(Artist.name_normalized == normalized).first()
-    if artist is None:
-        artist = Artist(
-            name=artist_name, name_normalized=normalized, deezer_id=deezer_id,
-            image_url=(image_url or None),
-        )
-        db.add(artist)
-        db.flush()
-        artist_search.maybe_retry_enrichment([artist.id], background_tasks)
-        # No scan from here: the scheduler's new-artist lane picks it up within
-        # seconds (it was never scanned), so the sources can add other dates.
-    follow = (
-        db.query(Follow).filter(Follow.user_id == user.id, Follow.artist_id == artist.id).first()
-    )
-    if follow is None:
-        db.add(Follow(user_id=user.id, artist_id=artist.id, source="manual"))
-    elif follow.state != "active":
-        follow.state = "active"
-        follow.removed_at = None
+    # Follow the artist as an add from search does. A new one gets its first
+    # scan from the scheduler's new lane, so the sources can add other dates.
+    artist = follow_artist(db, user, artist_name, deezer_id=deezer_id, image_url=image_url)
 
     # Reuse an existing event for that (artist, date), else create a custom one.
     event = (
@@ -651,21 +629,17 @@ def api_artists_search(
 
 @app.get("/api/artists/status")
 def api_artists_status(
-    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     user: User = Depends(require_user),
 ):
-    """Statuses of the user's followed artists, polled by the artists page.
-    Also self-heals: stuck 'pending' artists get their enrichment re-scheduled."""
-    follows = (
+    """Statuses of the user's followed artists, polled by the artists page while
+    the scheduler's enrichment lane identifies the pending ones."""
+    active = (
         db.query(Follow)
         .options(joinedload(Follow.artist))
         .filter(Follow.user_id == user.id, Follow.state == "active")
         .all()
     )
-    pending = [f.artist.id for f in follows if f.artist.resolution_status == "pending"]
-    if pending:
-        artist_search.maybe_retry_enrichment(pending, background_tasks)
     return JSONResponse(
         {
             "artists": [
@@ -674,7 +648,7 @@ def api_artists_status(
                     "status": f.artist.resolution_status,
                     "country": f.artist.country,
                 }
-                for f in follows
+                for f in active
             ]
         }
     )
@@ -682,7 +656,6 @@ def api_artists_status(
 
 @app.post("/artists/add")
 def add_artist(
-    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     user: User = Depends(require_user),
     name: str = Form(...),
@@ -692,47 +665,11 @@ def add_artist(
     name = name.strip()
     if not name:
         return RedirectResponse("/artists", status_code=303)
-    normalized = artist_search.normalize_name(name)
-
-    # Find-or-create the shared canonical artist: by Deezer id first, then by
-    # normalized name (covers free-text adds and cross-user dedup).
-    artist = None
-    if deezer_id is not None:
-        artist = db.query(Artist).filter(Artist.deezer_id == deezer_id).first()
-    if artist is None:
-        artist = db.query(Artist).filter(Artist.name_normalized == normalized).first()
-    if artist is None:
-        artist = Artist(
-            name=name,
-            name_normalized=normalized,
-            deezer_id=deezer_id,
-            image_url=image_url or None,
-        )
-        db.add(artist)
-        db.flush()
-        # Instant add, async enrichment: MusicBrainz resolution happens after
-        # the response, at its own 1 req/s pace (retry-tracked).
-        artist_search.maybe_retry_enrichment([artist.id], background_tasks)
-        # The web never scans: the scheduler's new-artist lane finds this
-        # never-scanned artist within seconds, so all source traffic leaves one
-        # process at one pace. Following a known artist inherits the shared
-        # events already stored.
-    elif artist.deezer_id is None and deezer_id is not None:
-        artist.deezer_id = deezer_id
-        if not artist.image_url and image_url:
-            artist.image_url = image_url
-
-    follow = (
-        db.query(Follow)
-        .filter(Follow.user_id == user.id, Follow.artist_id == artist.id)
-        .first()
-    )
-    if follow is None:
-        db.add(Follow(user_id=user.id, artist_id=artist.id, source="manual"))
-    elif follow.state != "active":
-        # Explicit re-follow reactivates the same row.
-        follow.state = "active"
-        follow.removed_at = None
+    # Instant add. The web neither scans nor asks MusicBrainz: the scheduler's
+    # lanes pick up the new artist within seconds, so all outside traffic
+    # leaves one process at its own pace. Following a known artist inherits the
+    # shared events already stored.
+    artist = follow_artist(db, user, name, deezer_id=deezer_id, image_url=image_url)
     db.commit()
     # The page points at the artist just added (the search box is empty again).
     return RedirectResponse(f"/artists?added={artist.id}", status_code=303)

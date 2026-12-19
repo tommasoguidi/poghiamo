@@ -1,6 +1,7 @@
 """Scheduler lanes: only the scheduler scans, one artist per tick."""
 
 import datetime as dt
+import threading
 
 import pytest
 from conftest import make_user
@@ -281,3 +282,18 @@ def test_a_failing_job_does_not_stop_the_loop(caplog):
 
     runner._guarded(boom)  # must not raise
     assert "boom failed" in caplog.text
+
+
+def test_enrichment_thread_survives_an_error(monkeypatch):
+    stop, calls = threading.Event(), []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("database is locked")
+        stop.set()
+
+    monkeypatch.setattr(runner, "run_enrichment", flaky)
+    monkeypatch.setattr(runner, "ENRICH_POLL_SECONDS", 0.01)
+    runner._enrichment_loop(stop)
+    assert len(calls) == 2

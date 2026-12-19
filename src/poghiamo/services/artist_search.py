@@ -76,27 +76,8 @@ def search_deezer(query: str, limit: int = 8) -> list[ArtistSuggestion]:
     return results
 
 
-# Enrichment retry bookkeeping: background tasks can be lost (server restart,
-# network failure), so pending artists are re-scheduled opportunistically, at
-# most once a minute each, whenever someone looks at them.
-_attempt_lock = threading.Lock()
-_last_attempt: dict[int, float] = {}
-_RETRY_INTERVAL = 60.0
-
-
-def maybe_retry_enrichment(artist_ids: list[int], background_tasks) -> None:
-    """Schedule enrichment for these artists unless attempted recently."""
-    now = time.monotonic()
-    with _attempt_lock:
-        due = [i for i in artist_ids if now - _last_attempt.get(i, 0.0) > _RETRY_INTERVAL]
-        for i in due:
-            _last_attempt[i] = now
-    for i in due:
-        background_tasks.add_task(enrich_artist, i)
-
-
-# MusicBrainz asks for at most 1 request/second: process-wide throttle
-# (enrichment runs in background threads, so the lock matters).
+# MusicBrainz asks for at most 1 request/second: process-wide throttle (the
+# scheduler's enrichment thread is the only caller today, the lock keeps it safe).
 _mb_lock = threading.Lock()
 _mb_last_call = 0.0
 _MB_RETRIES = 2  # extra attempts on a 503; MusicBrainz's search sheds load often
@@ -146,11 +127,31 @@ def search_musicbrainz(name: str) -> MusicBrainzMatch | None:
     )
 
 
-def enrich_artist(artist_id: int):
-    """Background task: resolve MBID/country for a pending artist.
+def next_to_enrich(db, skip_ids=()):
+    """The followed artist the enrichment lane should identify next: still
+    'pending', hand adds before imports, longest waiting first."""
+    from sqlalchemy import case, select
 
-    Opens its own session (never reuse the request's). Network failures leave
-    the artist 'pending' so a later add or a future maintenance job can retry.
+    from poghiamo.database.models import Artist
+    from poghiamo.services.follows import added_by_hand, followed_artist_ids
+
+    by_hand = added_by_hand()
+    query = select(Artist).where(
+        Artist.id.in_(followed_artist_ids()), Artist.resolution_status == "pending"
+    )
+    skip_ids = list(skip_ids)
+    if skip_ids:
+        query = query.where(Artist.id.not_in(skip_ids))
+    query = query.order_by(case((by_hand, 0), else_=1), Artist.created_at.asc(), Artist.id.asc())
+    return db.execute(query.limit(1)).scalars().first()
+
+
+def enrich_artist(artist_id: int) -> str | None:
+    """Resolve MBID/country for a pending artist (the scheduler's enrichment
+    lane). Returns the new resolution_status, or None when the artist is still
+    pending because the lookup failed, and the lane should retry it later.
+
+    Opens its own session, so it is safe in any thread.
     """
     from poghiamo.database.engine import SessionLocal
     from poghiamo.database.models import Artist
@@ -159,12 +160,12 @@ def enrich_artist(artist_id: int):
     try:
         artist = db.get(Artist, artist_id)
         if artist is None or artist.resolution_status != "pending":
-            return
+            return artist.resolution_status if artist else None
         try:
             match = search_musicbrainz(artist.name)
         except requests.RequestException as e:
             logger.warning(f"MusicBrainz lookup failed for '{artist.name}': {e}")
-            return
+            return None
         if match is None:
             artist.resolution_status = "unmatched"
         elif (
@@ -179,8 +180,10 @@ def enrich_artist(artist_id: int):
             artist.country = match.country
             artist.resolution_status = "resolved"
         db.commit()
+        return artist.resolution_status
     except Exception as e:
         db.rollback()
         logger.error(f"Artist enrichment failed for id={artist_id}: {e}", exc_info=True)
+        return None
     finally:
         db.close()

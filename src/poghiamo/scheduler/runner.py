@@ -12,6 +12,8 @@ Jobs:
     zone, saved-concert reminders and checks, home PC alerts) and deliver it
     outside quiet hours (services.notifications);
   - nightly DICE slug resolution from DICE's artist sitemap, when due;
+  - every few seconds, in its own thread: the MusicBrainz identification
+    (MBID, country) of newly followed artists, one at a time;
   - the events scans, the only place where the app talks to the event sources,
     one artist at a time in two lanes: newly added artists within seconds, and
     a slow trickle of refreshes for artists whose SCAN_INTERVAL_DAYS ran out.
@@ -225,6 +227,49 @@ def run_refresh():
     scan_artist_by_id(artist_id)
 
 
+# MusicBrainz identification runs in its own thread: the search endpoint sheds
+# load with 503s, and a lookup retrying for half a minute must not hold up the
+# scan lanes. It is not an event source, so it keeps its own 1 req/s pace
+# (artist_search._mb_throttle) apart from theirs.
+ENRICH_POLL_SECONDS = 5
+ENRICH_RETRY_SECONDS = 600
+_enrich_retry_at: dict[int, float] = {}
+
+
+def run_enrichment():
+    """Identify ONE followed artist still 'pending', hand adds first. A failed
+    lookup pauses that artist for a while, so it cannot hold up the others."""
+    from poghiamo.database.engine import SessionLocal
+    from poghiamo.services import artist_search
+
+    now = time.monotonic()
+    for paused, until in list(_enrich_retry_at.items()):
+        if until <= now:
+            del _enrich_retry_at[paused]
+    db = SessionLocal()
+    try:
+        artist = artist_search.next_to_enrich(db, skip_ids=_enrich_retry_at)
+        artist_id = artist.id if artist else None
+    finally:
+        db.close()
+    if artist_id is None:
+        return
+    status = artist_search.enrich_artist(artist_id)
+    if status is None:
+        _enrich_retry_at[artist_id] = now + ENRICH_RETRY_SECONDS
+        logger.info(f"Artist id={artist_id}: MusicBrainz lookup failed, retried later.")
+    else:
+        logger.info(f"Artist id={artist_id}: identified on MusicBrainz, {status}.")
+
+
+def _enrichment_loop(stop: threading.Event):
+    while not stop.wait(ENRICH_POLL_SECONDS):
+        try:
+            run_enrichment()
+        except Exception as e:  # never let the thread die
+            logger.error(f"Enrichment loop: {e}", exc_info=True)
+
+
 def run_dice_slugs():
     """Match followed artists to DICE through its sitemap, when a crawl is due
     (resolve_slugs decides). Blocks this loop for up to an hour, hence a night slot."""
@@ -260,6 +305,9 @@ def main():
 
     from poghiamo.services import home_probe, notify
 
+    threading.Thread(
+        target=_enrichment_loop, args=(threading.Event(),), name="enrichment", daemon=True
+    ).start()
     if home_probe.configured():
         threading.Thread(
             target=_home_probe_loop, args=(threading.Event(),), name="home-probe", daemon=True

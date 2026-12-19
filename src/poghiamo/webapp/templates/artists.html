@@ -376,7 +376,7 @@ function isFollowed(r) {
 
     // Live status updates while any artist is still "pending". Bounded: if
     // MusicBrainz stays down, stop after ~1 min instead of spinning forever;
-    // the artist stays pending server-side, so a later visit retries.
+    // the scheduler keeps retrying it, and a later visit shows the result.
     function statusText(a) {
         if (a.status === "pending") return "identificazione in corso…";
         if (a.status === "unmatched") return "da verificare";

@@ -6,7 +6,8 @@ import pytest
 import requests
 from conftest import login, make_user
 
-from poghiamo.database.models import Artist, Follow, User
+from poghiamo.database.models import FOLLOW_FROM_IMPORT, Artist, Follow, User
+from poghiamo.scheduler import runner
 from poghiamo.services import artist_search
 
 
@@ -25,9 +26,9 @@ class _MBResp:
 
 @pytest.fixture(autouse=True)
 def no_network(monkeypatch):
-    """Tests never hit Deezer or MusicBrainz; retry bookkeeping starts clean
-    (artist ids restart per test, the module-level dict would not)."""
-    artist_search._last_attempt.clear()
+    """Tests never hit Deezer or MusicBrainz; the enrichment lane's retry pause
+    starts clean (artist ids restart per test, the module-level dict would not)."""
+    monkeypatch.setattr(runner, "_enrich_retry_at", {})
     monkeypatch.setattr(
         artist_search,
         "search_deezer",
@@ -63,7 +64,7 @@ def test_api_search_short_query_returns_empty(client, db):
     assert client.get("/api/artists/search?q=f").json() == {"results": []}
 
 
-def test_add_artist_creates_follow_and_enriches_async(client, db):
+def test_add_artist_creates_follow_and_leaves_enrichment_to_the_scheduler(client, db):
     _login_user(client, db)
     resp = client.post(
         "/artists/add",
@@ -75,8 +76,10 @@ def test_add_artist_creates_follow_and_enriches_async(client, db):
     artist = db.query(Artist).one()
     assert artist.deezer_id == 42
     assert artist.name_normalized == "faccianuvola"
-    # Background enrichment ran after the response (search_musicbrainz → None → unmatched)
-    assert artist.resolution_status == "unmatched"
+    assert artist.resolution_status == "pending"  # the web never asks MusicBrainz
+    runner.run_enrichment()
+    db.refresh(artist)
+    assert artist.resolution_status == "unmatched"  # search_musicbrainz → None
 
     follow = db.query(Follow).one()
     assert follow.state == "active" and follow.source == "manual"
@@ -121,9 +124,10 @@ def test_adding_an_artist_never_scans_from_the_web(client, db, monkeypatch):
     from poghiamo.services import pipeline
 
     def must_not_scan(*args, **kwargs):
-        raise AssertionError("the web app must not scan")
+        raise AssertionError("the web app must not scan nor ask MusicBrainz")
 
     monkeypatch.setattr(pipeline, "scan_artist", must_not_scan)
+    monkeypatch.setattr(artist_search, "search_musicbrainz", must_not_scan)
     _login_user(client, db)
     client.post(
         "/artists/add", data={"name": "Faccianuvola", "deezer_id": "42"}, follow_redirects=False
@@ -211,14 +215,11 @@ def test_areas_roundtrip_filters_unknown(client, db):
     assert user.provinces == []
 
 
-def test_status_endpoint_reports_and_heals_stuck_pending(client, db, monkeypatch):
-    """A 'pending' artist whose enrichment task was lost gets retried when the
-    status endpoint is polled, and resolves."""
+def test_enrichment_lane_identifies_pending_artists_and_the_page_sees_it(client, db, monkeypatch):
     _login_user(client, db)
     client.post("/artists/add", data={"name": "Tamango"}, follow_redirects=False)
     artist = db.query(Artist).one()
-    artist.resolution_status = "pending"  # simulate a lost background task
-    db.commit()
+    assert client.get("/api/artists/status").json()["artists"][0]["status"] == "pending"
 
     monkeypatch.setattr(
         artist_search,
@@ -227,36 +228,65 @@ def test_status_endpoint_reports_and_heals_stuck_pending(client, db, monkeypatch
             mbid="mb-tamango", name="Tamango", country="FR", score=100
         ),
     )
-    artist_search._last_attempt.clear()  # bypass the once-a-minute retry guard
-
-    resp = client.get("/api/artists/status")
-    payload = resp.json()["artists"]
-    assert payload[0]["id"] == artist.id and payload[0]["status"] == "pending"
-
-    # The re-scheduled background task ran after the response
+    runner.run_enrichment()
     db.refresh(artist)
-    assert artist.resolution_status == "resolved"
-    assert artist.mbid == "mb-tamango"
-
-    # Next poll reports the settled status
-    assert client.get("/api/artists/status").json()["artists"][0]["status"] == "resolved"
+    assert artist.resolution_status == "resolved" and artist.mbid == "mb-tamango"
+    payload = client.get("/api/artists/status").json()["artists"]
+    assert payload == [{"id": artist.id, "status": "resolved", "country": "FR"}]
 
 
-def test_status_endpoint_retry_is_rate_limited(client, db, monkeypatch):
-    _login_user(client, db)
-    client.post("/artists/add", data={"name": "Tamango"}, follow_redirects=False)
-    artist = db.query(Artist).one()
-    artist.resolution_status = "pending"
+def test_enrichment_lane_order_and_scope(db):
+    """One artist per run: followed and pending only, hand adds before imports."""
+    user = make_user(db)
+    imported = Artist(name="Imported", name_normalized="imported")
+    added = Artist(name="Added", name_normalized="added")
+    nobody = Artist(name="Unfollowed", name_normalized="unfollowed")
+    done = Artist(name="Done", name_normalized="done", resolution_status="resolved")
+    db.add_all([nobody, imported, added, done])
+    db.flush()
+    db.add_all([
+        Follow(user_id=user.id, artist_id=imported.id, source=FOLLOW_FROM_IMPORT),
+        Follow(user_id=user.id, artist_id=added.id),
+        Follow(user_id=user.id, artist_id=done.id),
+    ])
+    db.commit()
+    assert artist_search.next_to_enrich(db).id == added.id
+    assert artist_search.next_to_enrich(db, skip_ids={added.id}).id == imported.id
+    assert artist_search.next_to_enrich(db, skip_ids={added.id, imported.id}) is None
+
+
+def test_enrichment_lane_pauses_a_failing_lookup(db, monkeypatch):
+    """MusicBrainz failing for one artist must not hold up the others, nor be
+    retried in a tight loop."""
+    user = make_user(db)
+    stuck = Artist(name="Stuck", name_normalized="stuck")
+    other = Artist(name="Other", name_normalized="other")
+    db.add_all([stuck, other])
+    db.flush()
+    db.add_all([Follow(user_id=user.id, artist_id=stuck.id), Follow(user_id=user.id, artist_id=other.id)])
     db.commit()
 
-    calls = []
-    monkeypatch.setattr(
-        artist_search, "enrich_artist", lambda artist_id: calls.append(artist_id)
-    )
-    artist_search._last_attempt.clear()
-    client.get("/api/artists/status")
-    client.get("/api/artists/status")  # within the retry interval: no second attempt
-    assert calls == [artist.id]
+    asked = []
+
+    def lookup(name):
+        asked.append(name)
+        if name == "Stuck":
+            raise requests.ConnectionError("MusicBrainz is busy")
+        return None
+
+    monkeypatch.setattr(artist_search, "search_musicbrainz", lookup)
+    clock = [1000.0]
+    monkeypatch.setattr(runner.time, "monotonic", lambda: clock[0])
+    runner.run_enrichment()
+    runner.run_enrichment()
+    runner.run_enrichment()  # nothing left that is not paused
+    assert asked == ["Stuck", "Other"]
+    db.expire_all()
+    assert db.get(Artist, stuck.id).resolution_status == "pending"
+
+    clock[0] += runner.ENRICH_RETRY_SECONDS + 1
+    runner.run_enrichment()
+    assert asked == ["Stuck", "Other", "Stuck"]
 
 
 def test_enrich_artist_sets_mbid(db, monkeypatch):

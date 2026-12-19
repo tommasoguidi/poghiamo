@@ -17,15 +17,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from sqlalchemy import case, func, select
 
 from poghiamo.config import SOURCE_TIMEOUT_SECONDS
-from poghiamo.database.models import (
-    FOLLOW_FROM_IMPORT,
-    Artist,
-    Event,
-    EventSource,
-    Follow,
-    ScanLog,
-)
+from poghiamo.database.models import Artist, Event, EventSource, ScanLog
 from poghiamo.services import home_probe
+from poghiamo.services.follows import added_by_hand, followed_artist_ids
 from poghiamo.sources import enabled_adapters
 from poghiamo.sources.base import ArtistRef, FetchResult, normalize_city, resolve_area
 from poghiamo.sources.dice import REFRESH_FIRST
@@ -268,24 +262,6 @@ def _upsert_events(db, artist: Artist, scraped: list) -> None:
         touched[key] = src
 
 
-def _followed():
-    return select(Follow.artist_id).where(Follow.state == "active").distinct()
-
-
-def _added_by_hand():
-    """Correlated EXISTS: the artist has an active follow that did not come from
-    an import (an add from search, a custom event)."""
-    return (
-        select(Follow.id)
-        .where(
-            Follow.artist_id == Artist.id,
-            Follow.state == "active",
-            Follow.source != FOLLOW_FROM_IMPORT,
-        )
-        .exists()
-    )
-
-
 def new_artists_to_scan(db, limit: int, *, skip_ids=(), imports: bool = True) -> list[Artist]:
     """Followed artists never scanned yet, in the order the new lane takes them.
 
@@ -294,8 +270,10 @@ def new_artists_to_scan(db, limit: int, *, skip_ids=(), imports: bool = True) ->
     come after, in insertion order, which the import confirmation makes its score
     order. imports=False leaves those out (they wait for the home PC); skip_ids
     are artists in the lane's retry pause."""
-    by_hand = _added_by_hand()
-    query = select(Artist).where(Artist.id.in_(_followed()), Artist.last_scanned_at.is_(None))
+    by_hand = added_by_hand()
+    query = select(Artist).where(
+        Artist.id.in_(followed_artist_ids()), Artist.last_scanned_at.is_(None)
+    )
     skip_ids = list(skip_ids)
     if skip_ids:
         query = query.where(Artist.id.not_in(skip_ids))
@@ -318,7 +296,7 @@ def artists_due_for_scan(db, interval_days: int, limit: int) -> list[Artist]:
     cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=interval_days)
     rows = db.execute(
         select(Artist)
-        .where(Artist.id.in_(_followed()), Artist.last_scanned_at < cutoff)
+        .where(Artist.id.in_(followed_artist_ids()), Artist.last_scanned_at < cutoff)
         .order_by(Artist.last_scanned_at.asc(), Artist.id.asc())
         .limit(limit)
     ).scalars().all()
@@ -347,14 +325,14 @@ def scan_queue(db, interval_days: int) -> dict:
     """What the two scan lanes still have to do, for the admin page."""
 
     def count(*where):
-        query = select(func.count()).select_from(Artist).where(Artist.id.in_(_followed()), *where)
-        return db.scalar(query)
+        followed = Artist.id.in_(followed_artist_ids())
+        return db.scalar(select(func.count()).select_from(Artist).where(followed, *where))
 
     never = Artist.last_scanned_at.is_(None)
     cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=interval_days)
     return {
         "new": count(never),
-        "new_imported": count(never, ~_added_by_hand()),
+        "new_imported": count(never, ~added_by_hand()),
         "due": count(Artist.last_scanned_at < cutoff),
         "dice": count(Artist.last_scanned_at <= REFRESH_FIRST),
         "imports_wait": imports_must_wait(db),
