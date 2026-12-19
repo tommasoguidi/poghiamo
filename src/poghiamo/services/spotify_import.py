@@ -583,7 +583,8 @@ def confirm(db, user, imp: SpotifyImport, candidate_ids: set[int]) -> int:
     followed best ranked first: the scan queue takes imported artists in id
     order, so the user's favourites get their dates first. A removed follow
     comes back only if its row was chosen, and ids from another import are
-    ignored. Returns how many artists the user follows now and did not before.
+    ignored. The user keeps the date and the month of listening the file went
+    up to. Returns how many artists the user follows now and did not before.
     The caller commits."""
 
     def active_follows() -> int:
@@ -606,5 +607,7 @@ def confirm(db, user, imp: SpotifyImport, candidate_ids: set[int]) -> int:
         )
     db.flush()
     added = active_follows() - before
+    user.spotify_imported_at = now_utc_naive()
+    user.spotify_listened_to = imp.period_to
     delete_import(db, imp.id)
     return added

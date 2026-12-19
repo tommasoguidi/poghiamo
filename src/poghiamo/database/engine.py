@@ -138,6 +138,22 @@ def _run_migrations():
                 conn.execute(text("ALTER TABLE events ADD COLUMN quiet BOOLEAN NOT NULL DEFAULT 0"))
                 conn.execute(text("UPDATE events SET quiet = 1"))
 
+    # Migration 9 (Spotify panel in Artisti): the last confirmed import. Those
+    # confirmed before this left only their follows, so the date comes from the
+    # newest of them and the month of listening stays unknown.
+    if "users" in inspector.get_table_names():
+        columns = [c["name"] for c in inspector.get_columns("users")]
+        if "spotify_imported_at" not in columns:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE users ADD COLUMN spotify_imported_at DATETIME"))
+                conn.execute(text("ALTER TABLE users ADD COLUMN spotify_listened_to VARCHAR"))
+                conn.execute(
+                    text(
+                        "UPDATE users SET spotify_imported_at = (SELECT MAX(created_at) FROM follows "
+                        "WHERE follows.user_id = users.id AND follows.source = 'import')"
+                    )
+                )
+
 
 def seed_admin():
     """Bootstrap the admin account from ADMIN_USERNAME / ADMIN_PASSWORD.

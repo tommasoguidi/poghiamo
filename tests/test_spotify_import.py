@@ -756,6 +756,85 @@ def test_artists_page_entry_and_banners(client, db, alice, payload, web, monkeyp
     assert "Nessun artista nuovo" in client.get("/artists?imported=0").text
 
 
+def test_the_spotify_panel_tells_where_the_import_stands(client, db, alice, payload, web):
+    def panel():
+        page_html = client.get("/artists").text
+        assert 'id="spotify-open"' in page_html
+        start = page_html.index('<dialog id="spotify-dialog"')
+        return " ".join(page_html[start:page_html.index("</dialog>", start)].split())
+
+    def button():
+        # Exact text, so no stray blank from the template is missed.
+        return re.search(r'<a href="([^"]+)"[^>]*>([^<]*)</a>', panel()).groups()
+
+    assert "Non hai ancora importato i tuoi ascolti." in panel()
+    assert button() == ("/artists/import", "Importa da Spotify")
+
+    imp_id = _upload(client, payload).json()["id"]
+    assert "Sto controllando gli artisti del file che hai caricato." in panel()
+    assert button() == (f"/artists/import/{imp_id}", "Vedi a che punto sono")
+    db.query(SpotifyImport).update({"status": "failed"})
+    db.commit()
+    assert "si è interrotto" in panel() and button() == (f"/artists/import/{imp_id}", "Riprendi")
+    # Throwing an import away leaves no trace.
+    client.post(f"/artists/import/{imp_id}/discard")
+    db.expire_all()
+    assert "Non hai ancora importato" in panel() and db.get(User, alice.id).spotify_imported_at is None
+
+    imp_id = ready_import(client, db, alice, payload)
+    assert "Ho finito di controllare i tuoi artisti: scegli chi seguire." in panel()
+    assert button() == (f"/artists/import/{imp_id}", "Scegli chi seguire")
+    one = rows_by_name(db, imp_id)["Marco Castello"].id
+    client.post(f"/artists/import/{imp_id}/confirm", data={"c": [one]})
+    db.expire_all()
+    user = db.get(User, alice.id)
+    assert user.spotify_listened_to == "2026-06"
+    day = webapp._it_local_date(user.spotify_imported_at)
+    assert f"Ultima importazione: {day}, con gli ascolti fino a giugno 2026." in panel()
+    assert button() == ("/artists/import", "Importa di nuovo")
+
+
+def test_the_link_under_the_list_moved_to_the_panel(client, db, alice):
+    page_html = client.get("/artists").text
+    assert page_html.count('href="/artists/import"') == 2  # the panel, and the empty page's button
+    follow(db, alice, "Marco Castello", deezer_id=200)
+    page_html = client.get("/artists").text
+    assert page_html.count('href="/artists/import"') == 1
+    assert "Importa artisti da Spotify" not in page_html
+
+
+def test_migration_dates_imports_confirmed_before_the_record(db):
+    from sqlalchemy import inspect
+
+    from poghiamo.database.engine import _run_migrations, engine
+
+    bob = make_user(db, username="bob")
+    for name, source, when in [
+        ("Marco Castello", "import", datetime(2026, 12, 19, 16, 1)),
+        ("Vecchio Amore", "import", datetime(2026, 8, 17, 10, 0)),  # a removed follow brought back
+        ("Diodato", "manual", datetime(2026, 12, 20, 9, 0)),
+    ]:
+        artist = Artist(name=name, name_normalized=name.lower())
+        db.add(artist)
+        db.flush()
+        db.add(Follow(user_id=bob.id, artist_id=artist.id, source=source, created_at=when))
+    make_user(db, username="carol")
+    db.commit()
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE users DROP COLUMN spotify_imported_at"))
+        conn.execute(text("ALTER TABLE users DROP COLUMN spotify_listened_to"))
+
+    _run_migrations()
+    _run_migrations()  # idempotent
+
+    columns = [c["name"] for c in inspect(engine).get_columns("users")]
+    assert "spotify_imported_at" in columns and "spotify_listened_to" in columns
+    with engine.begin() as conn:
+        rows = dict(conn.execute(text("SELECT username, spotify_imported_at FROM users WHERE username IN ('bob', 'carol')")).all())
+        assert conn.execute(text("SELECT COUNT(*) FROM users WHERE spotify_listened_to IS NOT NULL")).scalar() == 0
+    assert rows["bob"].startswith("2026-12-19 16:01") and rows["carol"] is None
+
+
 @pytest.mark.parametrize(
     "new, wait, text",
     [

@@ -1,7 +1,21 @@
 {% extends "base.html" %}
 
 {% block header %}
-<h1 class="text-2xl font-bold text-cream">Artisti che <span class="text-primary">amo</span></h1>
+<div class="flex items-center justify-between gap-4">
+    <h1 class="text-2xl font-bold text-cream">Artisti che <span class="text-primary">amo</span></h1>
+    {# Our own drawing of the Spotify mark, inline: nothing is loaded from Spotify. #}
+    <button type="button" id="spotify-open" aria-label="Importazione da Spotify" aria-haspopup="dialog"
+            class="w-11 h-11 -mr-1.5 shrink-0 flex items-center justify-center rounded-full hover:bg-zinc-800 active:scale-95 transition-all">
+        <svg class="w-8 h-8" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="11" fill="#1DB954"/>
+            <g fill="none" stroke="#121212" stroke-linecap="round">
+                <path d="M6.2 9.2C9.9 8 14.3 8.3 17.8 10.3" stroke-width="2.1"/>
+                <path d="M6.9 12.5c3-.9 6.5-.6 9.3 1" stroke-width="1.8"/>
+                <path d="M7.6 15.7c2.5-.7 5.1-.5 7.3.8" stroke-width="1.5"/>
+            </g>
+        </svg>
+    </button>
+</div>
 
 {# One box for both jobs: it searches the followed artists and, from two
    letters, Deezer (through the server) for new ones. On phones it is docked at
@@ -99,11 +113,6 @@
             </ul>
         </div>
         {% endfor %}
-        {% if not spotify_import %}
-        <div class="text-center pt-2">
-            <a href="/artists/import" class="inline-block text-sm text-zinc-400 hover:text-primary transition-colors px-3 py-2">Importa artisti da Spotify</a>
-        </div>
-        {% endif %}
     </section>
     {% else %}
     <div class="text-center py-12 text-zinc-500 text-sm space-y-4">
@@ -121,6 +130,60 @@
 <div id="search-overlay" class="hidden fixed inset-x-0 z-40 flex flex-col overflow-y-auto overscroll-contain bg-background/95 backdrop-blur-sm">
     <div id="search-results" class="mt-auto md:mt-0 w-full max-w-3xl mx-auto px-6 py-4 space-y-4"></div>
 </div>
+
+{# The Spotify panel: where the user's import stands, and the way to the
+   import page with the instructions. #}
+<dialog id="spotify-dialog" aria-labelledby="spotify-title"
+        class="w-[calc(100%-2.5rem)] max-w-sm p-0 bg-card text-cream border border-zinc-800 rounded-2xl shadow-2xl backdrop:bg-black/70">
+    <div class="p-6 space-y-4">
+        <div class="flex items-center justify-between gap-3">
+            <h2 id="spotify-title" class="text-lg font-semibold text-cream">Spotify</h2>
+            <form method="dialog">
+                <button aria-label="Chiudi" class="-m-2 p-2 text-zinc-500 hover:text-cream text-xl leading-none">×</button>
+            </form>
+        </div>
+        <p class="text-sm text-zinc-200 leading-relaxed">
+            {%- if spotify_import and spotify_import.status in ("queued", "running") -%}
+            Sto controllando gli artisti del file che hai caricato.
+            {%- elif spotify_import and spotify_import.status == "ready" -%}
+            Ho finito di controllare i tuoi artisti: scegli chi seguire.
+            {%- elif spotify_import -%}
+            Il controllo dei tuoi artisti si è interrotto: puoi riprenderlo.
+            {%- elif user.spotify_imported_at -%}
+            Ultima importazione: {{ user.spotify_imported_at | it_local_date }}
+            {%- if user.spotify_listened_to %}, con gli ascolti fino a {{ user.spotify_listened_to | period_it }}{% endif %}.
+            {%- else -%}
+            Non hai ancora importato i tuoi ascolti.
+            {%- endif -%}
+        </p>
+        <p class="text-xs text-zinc-500 leading-relaxed">
+            Poghiamo non si collega al tuo account Spotify: legge una volta il file con i tuoi dati
+            di ascolto, che chiedi a Spotify, e ti propone chi seguire. Per aggiornare la lista,
+            richiedi di nuovo i dati e caricali.
+        </p>
+        {% if spotify_import %}
+        <a href="/artists/import/{{ spotify_import.id }}"
+           class="block w-full text-center bg-primary hover:bg-rose-600 text-white font-semibold py-3 rounded-xl active:scale-95 transition-all">
+            {%- if spotify_import.status in ("queued", "running") %}Vedi a che punto sono
+            {%- elif spotify_import.status == "ready" %}Scegli chi seguire
+            {%- else %}Riprendi{% endif -%}
+        </a>
+        {% else %}
+        <a href="/artists/import"
+           class="block w-full text-center bg-primary hover:bg-rose-600 text-white font-semibold py-3 rounded-xl active:scale-95 transition-all">
+            {{- "Importa di nuovo" if user.spotify_imported_at else "Importa da Spotify" -}}
+        </a>
+        {% endif %}
+    </div>
+</dialog>
+<script>
+(function () {
+    var dialog = document.getElementById("spotify-dialog");
+    document.getElementById("spotify-open").addEventListener("click", function () { dialog.showModal(); });
+    // A tap outside the panel lands on the dialog itself, which is all backdrop there.
+    dialog.addEventListener("click", function (e) { if (e.target === dialog) dialog.close(); });
+})();
+</script>
 
 <form id="add-form" action="/artists/add" method="POST" class="hidden">
     <input type="hidden" name="name" id="add-name">

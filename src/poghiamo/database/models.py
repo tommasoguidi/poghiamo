@@ -41,6 +41,10 @@ class User(Base):
     notify_saved_reminder = Column(Boolean, default=True, server_default="1", nullable=False)
     notify_saved_stale = Column(Boolean, default=True, server_default="1", nullable=False)
     notify_ops = Column(Boolean, default=True, server_default="1", nullable=False)  # admins only
+    # All that stays of a confirmed Spotify import: when it was confirmed, and
+    # the month of the last stream in its file ("2026-12"), shown in Artisti.
+    spotify_imported_at = Column(DateTime, nullable=True)
+    spotify_listened_to = Column(String, nullable=True)
     # Areas of interest: whole regions (names) and/or single provinces (sigle),
     # both JSON lists. An event matches if its region OR its province is
     # selected; both empty = all of Italy (see geo.area_matches).

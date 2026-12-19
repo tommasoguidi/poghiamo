@@ -152,9 +152,15 @@ def _it_month(d):
     return f"{_IT_MONTHS[d.month - 1].capitalize()} {d.year}" if d else ""
 
 
+def _it_local_date(naive_utc):
+    """A stored UTC timestamp as its day where the server runs (TZ=Europe/Rome)."""
+    return _it_date(naive_utc.replace(tzinfo=timezone.utc).astimezone()) if naive_utc else ""
+
+
 templates.env.filters["it_date"] = _it_date
 templates.env.filters["img"] = images.local_url
 templates.env.filters["it_month"] = _it_month
+templates.env.filters["it_local_date"] = _it_local_date
 templates.env.filters["it_ago"] = ago_it
 templates.env.filters["local_time"] = home_probe.local_time
 templates.env.globals["push_configured"] = notifications.configured()
