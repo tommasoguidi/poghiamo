@@ -197,7 +197,7 @@ def test_scan_artist_by_id_swallows_failure_and_keeps_last_scanned_null(db, arti
     assert pipeline.scan_artist_by_id(artist.id) is None  # error swallowed
 
     db.rollback()
-    # Rolled back, so the periodic sweep will retry (last_scanned_at still NULL).
+    # Rolled back, so the new lane will retry (last_scanned_at still NULL).
     assert db.get(Artist, artist.id).last_scanned_at is None
 
 
@@ -209,16 +209,18 @@ def test_due_selection_respects_interval_and_follows(db, artist, monkeypatch):
     db.add(Follow(user_id=user.id, artist_id=artist.id, state="active"))
     db.commit()
 
-    due = pipeline.artists_due_for_scan(db, interval_days=7, limit=10)
-    assert [a.id for a in due] == [artist.id]  # only the followed one, never scanned
+    # Never scanned: the new lane's, not the refresh lane's.
+    assert pipeline.artists_due_for_scan(db, interval_days=7, limit=10) == []
+    assert [a.id for a in pipeline.new_artists_to_scan(db, limit=10)] == [artist.id]
 
-    # After a recent scan it drops out
+    # After a recent scan it is not due
     artist.last_scanned_at = dt.datetime.now(dt.timezone.utc)
     db.commit()
     assert pipeline.artists_due_for_scan(db, interval_days=7, limit=10) == []
 
-    # An old scan makes it due again
+    # An old scan makes it due again, and only the followed one
     artist.last_scanned_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=8)
+    other.last_scanned_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=8)
     db.commit()
     assert [a.id for a in pipeline.artists_due_for_scan(db, 7, 10)] == [artist.id]
 
@@ -226,6 +228,9 @@ def test_due_selection_respects_interval_and_follows(db, artist, monkeypatch):
 def test_removed_follow_excludes_artist(db, artist, monkeypatch):
     user = make_user(db, username="bob")
     db.add(Follow(user_id=user.id, artist_id=artist.id, state="removed"))
+    db.commit()
+    assert pipeline.new_artists_to_scan(db, limit=10) == []
+    artist.last_scanned_at = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=8)
     db.commit()
     assert pipeline.artists_due_for_scan(db, 7, 10) == []
 

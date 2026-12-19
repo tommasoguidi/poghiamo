@@ -33,7 +33,8 @@ SOURCE_TIMEOUT_SECONDS: int = int(os.getenv("SOURCE_TIMEOUT_SECONDS", 25))
 # lanes. New lane: an artist that was never scanned (just added) is picked up
 # within this many seconds. Refresh lane: one artist whose SCAN_INTERVAL_DAYS
 # ran out is rescanned every this many minutes, so artists added together do
-# not come due, and hit the sources, together.
+# not come due, and hit the sources, together; once the lane is late it catches
+# up at one a minute (scheduler.runner.run_refresh).
 NEW_ARTIST_POLL_SECONDS: int = int(os.getenv("NEW_ARTIST_POLL_SECONDS", 10))
 REFRESH_EVERY_MINUTES: int = int(os.getenv("REFRESH_EVERY_MINUTES", 5))
 # Future events unseen for this many days get flagged "da ricontrollare".

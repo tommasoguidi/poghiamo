@@ -14,13 +14,22 @@ import logging
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 
 from poghiamo.config import SOURCE_TIMEOUT_SECONDS
-from poghiamo.database.models import Artist, Event, EventSource, Follow, ScanLog
+from poghiamo.database.models import (
+    FOLLOW_FROM_IMPORT,
+    Artist,
+    Event,
+    EventSource,
+    Follow,
+    ScanLog,
+)
+from poghiamo.services import home_probe
 from poghiamo.sources import enabled_adapters
 from poghiamo.sources.base import ArtistRef, FetchResult, normalize_city, resolve_area
 from poghiamo.sources.dice import REFRESH_FIRST
+from poghiamo.sources.rockol import RockolAdapter
 from poghiamo.sources.ticketmaster import TicketmasterAdapter
 
 logger = logging.getLogger(__name__)
@@ -259,30 +268,94 @@ def _upsert_events(db, artist: Artist, scraped: list) -> None:
         touched[key] = src
 
 
-def new_artists_to_scan(db, limit: int) -> list[Artist]:
-    """Followed artists never scanned yet (just added), longest waiting first."""
-    followed_ids = select(Follow.artist_id).where(Follow.state == "active").distinct()
+def _followed():
+    return select(Follow.artist_id).where(Follow.state == "active").distinct()
+
+
+def _added_by_hand():
+    """Correlated EXISTS: the artist has an active follow that did not come from
+    an import (an add from search, a custom event)."""
+    return (
+        select(Follow.id)
+        .where(
+            Follow.artist_id == Artist.id,
+            Follow.state == "active",
+            Follow.source != FOLLOW_FROM_IMPORT,
+        )
+        .exists()
+    )
+
+
+def new_artists_to_scan(db, limit: int, *, skip_ids=(), imports: bool = True) -> list[Artist]:
+    """Followed artists never scanned yet, in the order the new lane takes them.
+
+    Artists someone added by hand come first, longest waiting first, so a single
+    add is not stuck behind a whole import. Artists followed only through imports
+    come after, in insertion order, which the import confirmation makes its score
+    order. imports=False leaves those out (they wait for the home PC); skip_ids
+    are artists in the lane's retry pause."""
+    by_hand = _added_by_hand()
+    query = select(Artist).where(Artist.id.in_(_followed()), Artist.last_scanned_at.is_(None))
+    skip_ids = list(skip_ids)
+    if skip_ids:
+        query = query.where(Artist.id.not_in(skip_ids))
+    if not imports:
+        query = query.where(by_hand)
     rows = db.execute(
-        select(Artist)
-        .where(Artist.id.in_(followed_ids), Artist.last_scanned_at.is_(None))
-        .order_by(Artist.created_at.asc(), Artist.id.asc())
+        query.order_by(case((by_hand, 0), else_=1), Artist.created_at.asc(), Artist.id.asc())
         .limit(limit)
     ).scalars().all()
     return list(rows)
 
 
 def artists_due_for_scan(db, interval_days: int, limit: int) -> list[Artist]:
-    """Followed artists (by at least one active follow) never scanned or scanned
-    longer ago than the interval, oldest first."""
+    """Followed artists scanned longer ago than the interval, oldest first. The
+    rescans asked by a DICE match (REFRESH_FIRST) are thus first in line.
+
+    Never-scanned artists belong to the new lane alone: picked here they would
+    skip its order and its wait for the home PC, and an import's drain would
+    take the refresh slots for hours."""
     cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=interval_days)
-    followed_ids = select(Follow.artist_id).where(Follow.state == "active").distinct()
     rows = db.execute(
         select(Artist)
-        .where(
-            Artist.id.in_(followed_ids),
-            (Artist.last_scanned_at.is_(None)) | (Artist.last_scanned_at < cutoff),
-        )
-        .order_by(Artist.last_scanned_at.is_(None).desc(), Artist.last_scanned_at.asc())
+        .where(Artist.id.in_(_followed()), Artist.last_scanned_at < cutoff)
+        .order_by(Artist.last_scanned_at.asc(), Artist.id.asc())
         .limit(limit)
     ).scalars().all()
     return list(rows)
+
+
+def home_line_ready(db) -> bool:
+    """Whether rockol, fetched now, goes through the home PC: the unmetered path,
+    as opposed to the ZenRows monthly budget. It needs the proxy configured, the
+    home probe seeing the PC online, and rockol not refusing the line (the
+    adapter's cooldown after a block, which only the scheduler process knows)."""
+    if not home_probe.configured():
+        return False
+    if any(isinstance(a, RockolAdapter) and a.home_blocked() for a in enabled_adapters()):
+        return False
+    return home_probe.status(db)["state"] == "ok"
+
+
+def imports_must_wait(db) -> bool:
+    """Whether the new lane holds back the artists followed only through
+    imports: a home proxy is configured, but rockol cannot use it right now."""
+    return home_probe.configured() and not home_line_ready(db)
+
+
+def scan_queue(db, interval_days: int) -> dict:
+    """What the two scan lanes still have to do, for the admin page."""
+
+    def count(*where):
+        query = select(func.count()).select_from(Artist).where(Artist.id.in_(_followed()), *where)
+        return db.scalar(query)
+
+    never = Artist.last_scanned_at.is_(None)
+    cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=interval_days)
+    return {
+        "new": count(never),
+        "new_imported": count(never, ~_added_by_hand()),
+        "due": count(Artist.last_scanned_at < cutoff),
+        "dice": count(Artist.last_scanned_at <= REFRESH_FIRST),
+        "imports_wait": imports_must_wait(db),
+    }

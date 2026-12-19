@@ -14,7 +14,13 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session, joinedload
 from starlette.middleware.sessions import SessionMiddleware
 
-from poghiamo.config import HOME_PROBE_MINUTES, SECRET_KEY, SESSION_HTTPS_ONLY, WEBAPP_URL
+from poghiamo.config import (
+    HOME_PROBE_MINUTES,
+    SCAN_INTERVAL_DAYS,
+    SECRET_KEY,
+    SESSION_HTTPS_ONLY,
+    WEBAPP_URL,
+)
 from poghiamo.database.engine import get_db, init_db
 from poghiamo.database.models import (
     Artist,
@@ -28,7 +34,15 @@ from poghiamo.database.models import (
     User,
 )
 from poghiamo import geo
-from poghiamo.services import artist_search, feed, home_probe, notifications, notify, password_reset
+from poghiamo.services import (
+    artist_search,
+    feed,
+    home_probe,
+    notifications,
+    notify,
+    password_reset,
+    pipeline,
+)
 from poghiamo.services.source_health import ago_it, source_health
 from poghiamo.webapp.auth import (
     PASSWORD_ERRORS,
@@ -1031,7 +1045,12 @@ def admin_sources_page(
     return templates.TemplateResponse(
         request=request,
         name="admin_sources.html",
-        context={"user": user, "sources": source_health(db), "unplaced": feed.unplaced_events(db)},
+        context={
+            "user": user,
+            "sources": source_health(db),
+            "queue": pipeline.scan_queue(db, SCAN_INTERVAL_DAYS),
+            "unplaced": feed.unplaced_events(db),
+        },
     )
 
 

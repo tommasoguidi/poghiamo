@@ -204,8 +204,12 @@ class RockolAdapter(SourceAdapter):
     def enabled(self) -> bool:
         return bool(ROCKOL_PROXY_URL or ZENROWS_API_KEY)
 
+    def home_blocked(self) -> bool:
+        """Rockol refused the home line lately and fetches go to ZenRows meanwhile."""
+        return time.monotonic() < self._home_blocked_until
+
     def _home_available(self) -> bool:
-        return bool(ROCKOL_PROXY_URL) and time.monotonic() >= self._home_blocked_until
+        return bool(ROCKOL_PROXY_URL) and not self.home_blocked()
 
     def should_run(self, db, artist) -> bool:
         """Run when either transport can serve: the home path (unmetered), or

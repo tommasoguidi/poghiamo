@@ -212,6 +212,12 @@ class Artist(Base):
     last_scanned_at = Column(DateTime, nullable=True)
 
 
+# Follow.source of the follows created by confirming a Spotify export import.
+# The scan queue puts the artists followed only this way after the ones added
+# by hand (services.pipeline.new_artists_to_scan).
+FOLLOW_FROM_IMPORT = "import"
+
+
 class Follow(Base):
     """User → artist follow.
 
@@ -227,7 +233,7 @@ class Follow(Base):
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     artist_id = Column(Integer, ForeignKey("artists.id"), nullable=False, index=True)
     state = Column(String, default="active", nullable=False)  # active | removed
-    source = Column(String, default="manual", nullable=False)  # manual | spotify
+    source = Column(String, default="manual", nullable=False)  # manual | import
     created_at = Column(DateTime, default=func.now())
     removed_at = Column(DateTime, nullable=True)
 

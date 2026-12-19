@@ -155,3 +155,34 @@ def test_settings_shows_source_health_to_admins_only(client, db):
     login(client, "bob", "testpass123")
     assert "Stato delle sorgenti" not in client.get("/settings").text
     assert client.get("/settings/admin/sources").status_code == 403
+
+
+def test_sources_page_shows_the_scan_queue(client, db, monkeypatch):
+    from poghiamo.database.models import FOLLOW_FROM_IMPORT, Artist, Follow
+    from poghiamo.services import home_probe
+    from poghiamo.sources.dice import REFRESH_FIRST
+
+    admin = make_user(db, username="admin", password="testpass123", is_admin=True)
+    old = dt.datetime.now() - dt.timedelta(days=30)
+    artists = [
+        Artist(name="Nuovo", name_normalized="nuovo"),
+        Artist(name="Importato", name_normalized="importato"),
+        Artist(name="Su DICE", name_normalized="su dice", last_scanned_at=REFRESH_FIRST),
+        Artist(name="Vecchio", name_normalized="vecchio", last_scanned_at=old),
+    ]
+    db.add_all(artists)
+    db.flush()
+    for a in artists:
+        source = FOLLOW_FROM_IMPORT if a.name == "Importato" else "manual"
+        db.add(Follow(user_id=admin.id, artist_id=a.id, source=source))
+    db.commit()
+
+    login(client, "admin", "testpass123")
+    page = client.get("/settings/admin/sources").text
+    assert "Coda delle scansioni" in page
+    assert "2 artisti" in page  # two waiting for a first scan, two due
+    assert "1 solo da importazioni" in page and "aspettano il PC di casa" not in page
+    assert "1 appena trovati su DICE" in page
+
+    monkeypatch.setattr(home_probe, "ROCKOL_PROXY_URL", "http://127.0.0.1:1")  # configured, never probed
+    assert "aspettano il PC di casa" in client.get("/settings/admin/sources").text

@@ -17,6 +17,7 @@ Jobs:
     a slow trickle of refreshes for artists whose SCAN_INTERVAL_DAYS ran out.
 """
 
+import datetime as dt
 import logging
 import threading
 import time
@@ -139,44 +140,89 @@ def run_weekly_report():
 # out of it for a while instead of retrying it in a tight loop.
 NEW_ARTIST_RETRY_SECONDS = 600
 _new_artist_retry_at: dict[int, float] = {}
+_imports_waiting = False
 
 
 def run_new_artist():
-    """New lane: first scan of ONE never-scanned followed artist, if any. A bulk
-    add (e.g. a future Spotify import) is thus drained one artist per tick."""
+    """New lane: first scan of ONE never-scanned followed artist, if any, so a
+    bulk add such as a Spotify import drains one artist per tick. Artists added
+    by hand go first (pipeline.new_artists_to_scan).
+
+    The artists followed only through imports wait while rockol cannot go
+    through the home PC. Drained over ZenRows, one import would spend the
+    month's budget within the hour, and its artists would count as scanned with
+    no rockol dates until their next refresh. A single add keeps the fallback."""
+    global _imports_waiting
     from poghiamo.database.engine import SessionLocal
-    from poghiamo.services.pipeline import new_artists_to_scan, scan_artist_by_id
+    from poghiamo.services.pipeline import imports_must_wait, new_artists_to_scan, scan_artist_by_id
 
     now = time.monotonic()
+    for paused, until in list(_new_artist_retry_at.items()):
+        if until <= now:
+            del _new_artist_retry_at[paused]
     db = SessionLocal()
     try:
-        candidates = [a.id for a in new_artists_to_scan(db, limit=20)]
+        wait = imports_must_wait(db)
+        nxt = new_artists_to_scan(db, limit=1, skip_ids=_new_artist_retry_at, imports=not wait)
+        artist_id = nxt[0].id if nxt else None
     finally:
         db.close()
-    artist_id = next((i for i in candidates if _new_artist_retry_at.get(i, 0.0) <= now), None)
+    if wait != _imports_waiting:
+        _imports_waiting = wait
+        logger.info(
+            "New lane: imported artists wait, rockol cannot go through the home PC."
+            if wait
+            else "New lane: imported artists go again, rockol goes through the home PC."
+        )
     if artist_id is None:
         return
     logger.info(f"New artist id={artist_id}: first scan.")
     if scan_artist_by_id(artist_id) is None:
         _new_artist_retry_at[artist_id] = now + NEW_ARTIST_RETRY_SECONDS
-    else:
-        _new_artist_retry_at.pop(artist_id, None)
+
+
+# The refresh lane ticks every minute and rescans at most one artist per tick.
+# Normally it keeps REFRESH_EVERY_MINUTES between two rescans, so artists added
+# together do not hit the sources together when they come due. Once it falls
+# behind (the oldest due artist has waited REFRESH_LATE_AFTER past its interval,
+# as after a downtime or a night when the DICE crawl matched many artists) it
+# rescans one a minute, but only while rockol goes through the home PC: catching
+# up must not spend the ZenRows budget faster than the normal pace does.
+REFRESH_TICK_SECONDS = 60
+REFRESH_LATE_AFTER = dt.timedelta(hours=1)
+_last_refresh_at: float | None = None
+
+
+def _refresh_is_late(last_scanned_at: dt.datetime) -> bool:
+    now = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None)
+    due_since = last_scanned_at.replace(tzinfo=None) + dt.timedelta(days=SCAN_INTERVAL_DAYS)
+    return now - due_since > REFRESH_LATE_AFTER
 
 
 def run_refresh():
-    """Refresh lane: rescan ONE artist whose interval ran out, oldest first."""
+    """Refresh lane: rescan ONE artist whose interval ran out, oldest first,
+    when the pace above allows it."""
+    global _last_refresh_at
     from poghiamo.database.engine import SessionLocal
-    from poghiamo.services.pipeline import artists_due_for_scan, scan_artist_by_id
+    from poghiamo.services.pipeline import artists_due_for_scan, home_line_ready, scan_artist_by_id
 
+    now = time.monotonic()
     db = SessionLocal()
     try:
         due = artists_due_for_scan(db, SCAN_INTERVAL_DAYS, limit=1)
-        artist_id = due[0].id if due else None
+        if not due:
+            return
+        artist_id = due[0].id
+        catching_up = _refresh_is_late(due[0].last_scanned_at) and home_line_ready(db)
     finally:
         db.close()
-    if artist_id is not None:
-        logger.info(f"Refresh: artist id={artist_id}.")
-        scan_artist_by_id(artist_id)
+    gap = REFRESH_TICK_SECONDS if catching_up else REFRESH_EVERY_MINUTES * 60
+    # A tick may come a moment early; a few seconds of slack keep the pace.
+    if _last_refresh_at is not None and now - _last_refresh_at < gap - 5:
+        return
+    _last_refresh_at = now
+    logger.info(f"Refresh: artist id={artist_id}" + (", catching up." if catching_up else "."))
+    scan_artist_by_id(artist_id)
 
 
 def run_dice_slugs():
@@ -205,9 +251,10 @@ def main():
     schedule.every().day.at("03:00").do(run_dice_slugs)
     # Jobs run one after the other in this loop, so scans never overlap: a
     # single process, one artist at a time. After a downtime the due artists
-    # are trickled through the refresh lane, not caught up in one burst.
+    # are trickled through the refresh lane (run_refresh paces it), not caught
+    # up in one burst.
     schedule.every(NEW_ARTIST_POLL_SECONDS).seconds.do(_guarded, run_new_artist)
-    schedule.every(REFRESH_EVERY_MINUTES).minutes.do(_guarded, run_refresh)
+    schedule.every(REFRESH_TICK_SECONDS).seconds.do(_guarded, run_refresh)
     schedule.every().monday.at("09:00").do(run_weekly_report)
     schedule.every(2).minutes.do(_guarded, run_notifications)
 

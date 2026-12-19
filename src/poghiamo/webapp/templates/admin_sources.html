@@ -36,6 +36,32 @@
     {% endfor %}
 
     <section class="pt-5 space-y-2">
+        <h2 class="px-1 text-xs font-semibold uppercase tracking-wider text-zinc-400">Coda delle scansioni</h2>
+        <div class="bg-card rounded-2xl border border-zinc-800 px-4 py-3.5 text-sm space-y-2">
+            <div>
+                <div class="flex items-center justify-between gap-4">
+                    <span class="text-cream font-medium">Prima scansione</span>
+                    <span class="text-xs text-zinc-400">{{ queue.new }} {{ "artista" if queue.new == 1 else "artisti" }}</span>
+                </div>
+                {% if queue.new_imported %}
+                <div class="text-xs text-zinc-400 mt-1">
+                    {{ queue.new_imported }} solo da importazioni, dopo quelli aggiunti a mano{% if queue.imports_wait %}: aspettano il PC di casa, per non spendere il budget ZenRows{% endif %}
+                </div>
+                {% endif %}
+            </div>
+            <div>
+                <div class="flex items-center justify-between gap-4">
+                    <span class="text-cream font-medium">Da aggiornare</span>
+                    <span class="text-xs text-zinc-400">{{ queue.due }} {{ "artista" if queue.due == 1 else "artisti" }}</span>
+                </div>
+                {% if queue.dice %}
+                <div class="text-xs text-zinc-400 mt-1">{{ queue.dice }} appena trovati su DICE, da riscansionare per primi</div>
+                {% endif %}
+            </div>
+        </div>
+    </section>
+
+    <section class="pt-5 space-y-2">
         <h2 class="px-1 text-xs font-semibold uppercase tracking-wider text-zinc-400">Eventi senza zona</h2>
         {% if unplaced %}
         <p class="px-1 pb-1 text-sm text-zinc-400">
