@@ -6,6 +6,12 @@
 {% endblock %}
 
 {% block content %}
+{% set btn_primary = "bg-primary hover:bg-rose-600 text-white font-semibold py-3 px-5 rounded-xl active:scale-95 transition-all text-center" %}
+{% set btn_secondary = "bg-zinc-800 hover:bg-zinc-700 text-cream font-semibold py-3 px-5 rounded-xl active:scale-95 transition-all text-center" %}
+<form id="discard-form" method="post" action="/artists/import/{{ imp.id }}/discard"
+      onsubmit="return confirm('Annullo l\'importazione? Gli artisti che non hai aggiunto spariscono da qui.');"></form>
+
+{% if imp.status != "ready" %}
 <div class="max-w-3xl mx-auto px-5 pt-5 pb-8 space-y-6">
     <p class="px-1 text-sm text-zinc-400">
         Dai tuoi ascolti da {{ imp.period_from | period_it }} a {{ imp.period_to | period_it }}.
@@ -21,9 +27,12 @@
         <div class="h-2 rounded-full bg-zinc-800 overflow-hidden">
             <div id="import-bar" class="h-full bg-primary transition-all" style="width: {{ (100 * imp.progress / total) | round | int if total else 0 }}%"></div>
         </div>
-        <p class="text-zinc-400">Ci vuole qualche minuto: puoi chiudere la pagina e tornare più tardi.</p>
+        <p class="text-zinc-400">
+            Ci vuole qualche minuto: puoi chiudere la pagina.
+            {% if push %}Ti mando una notifica quando è pronto.{% else %}Quando è pronto, lo trovi in Artisti.{% endif %}
+        </p>
     </div>
-    {% elif imp.status == "failed" %}
+    {% else %}
     <div class="bg-card rounded-2xl border border-zinc-800 p-6 space-y-3 text-sm">
         <h2 class="text-lg font-semibold text-cream">Il controllo si è interrotto</h2>
         <p class="text-zinc-300">
@@ -31,15 +40,112 @@
             Riprova tra un po': riparto da dove mi ero fermato.
         </p>
         <form method="post" action="/artists/import/{{ imp.id }}/retry">
-            <button type="submit" class="w-full bg-primary hover:bg-rose-600 text-white font-semibold py-3 px-5 rounded-xl active:scale-95 transition-all text-center">Riprova</button>
+            <button type="submit" class="w-full {{ btn_primary }}">Riprova</button>
         </form>
     </div>
-    {% else %}
-    <div class="bg-card rounded-2xl border border-zinc-800 p-6 text-sm text-zinc-300">
-        L'elenco dei tuoi artisti è pronto.
-    </div>
     {% endif %}
+    <div class="text-center">
+        <button type="submit" form="discard-form" class="text-sm text-zinc-400 hover:text-red-400 transition-colors px-3 py-2">Annulla importazione</button>
+    </div>
 </div>
+
+{% else %}
+{% set titles = {
+    "active": ("Attivi", "Hanno pubblicato qualcosa negli ultimi due anni."),
+    "check": ("Da guardare", "Qualcosa non torna: il motivo è sotto il nome."),
+    "inactive": ("Probabilmente inattivi", "Secondo Wikidata non sono più in attività."),
+    "not_found": ("Non trovati", "Non sono su Deezer con questo nome: se li aggiungi, li cerco solo per nome."),
+    "removed": ("Rimossi da te", "Li avevi tolti dai tuoi artisti: tornano solo se li scegli."),
+    "followed": ("Già seguiti", ""),
+} %}
+<style>
+    #import-dock { bottom: var(--tabbar-h); }
+    @media (min-width: 768px) { #import-dock { bottom: 0; } }
+</style>
+<form id="confirm-form" method="post" action="/artists/import/{{ imp.id }}/confirm">
+<div class="max-w-3xl mx-auto px-5 pt-5 pb-8 space-y-6">
+    <p class="px-1 text-sm text-zinc-400">
+        Dai tuoi ascolti da {{ imp.period_from | period_it }} a {{ imp.period_to | period_it }}, in ordine di
+        quanto li ascolti. Scegli chi seguire: non ho selezionato nessuno.
+    </p>
+
+    {% for key, rows in sections.items() if rows %}
+    {% set title, note = titles[key] %}
+    {% set extras = rows | selectattr("1") | list | length %}
+    <details class="group" data-section="{{ key }}" {{ "open" if key in ("active", "check") }}>
+        <summary class="flex items-center justify-between gap-3 cursor-pointer list-none [&::-webkit-details-marker]:hidden py-1">
+            <h2 class="text-xs font-semibold uppercase tracking-wide text-zinc-400">{{ title }} ({{ rows | length }})</h2>
+            <svg class="w-4 h-4 text-zinc-500 transition-transform group-open:rotate-180" viewBox="0 0 24 24" fill="none"
+                 stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </summary>
+        <div class="pt-2 space-y-3">
+            {% if key == "followed" %}
+            <p class="text-sm text-zinc-400 leading-relaxed">{{ rows | map(attribute="0.name") | join(" · ") }}</p>
+            {% else %}
+            <div class="flex items-center justify-between gap-3">
+                <p class="text-xs text-zinc-500">{{ note }}</p>
+                <div class="flex items-center gap-1 text-xs shrink-0">
+                    <button type="button" data-all class="px-3 py-1.5 rounded-full text-zinc-400 hover:text-cream transition-colors">Tutti</button>
+                    <button type="button" data-none class="px-3 py-1.5 rounded-full text-zinc-400 hover:text-cream transition-colors">Nessuno</button>
+                </div>
+            </div>
+            <ul class="space-y-2">
+                {% for c, extra in rows %}
+                <li{% if extra %} class="hidden" data-extra{% endif %}>
+                    <label class="flex items-start gap-3 bg-card border border-zinc-800 has-[:checked]:border-primary/60 rounded-xl px-4 py-3 cursor-pointer transition-colors">
+                        <input type="checkbox" name="c" value="{{ c.id }}"
+                               class="mt-2 h-6 w-6 shrink-0 rounded-md border-zinc-600 bg-zinc-900 text-primary focus:ring-primary focus:ring-offset-0">
+                        {% if c.image_url %}
+                        <img src="{{ c.image_url }}" alt="" loading="lazy" class="w-10 h-10 shrink-0 rounded-full object-cover bg-zinc-800">
+                        {% else %}
+                        <div class="w-10 h-10 shrink-0 rounded-full bg-zinc-800 flex items-center justify-center text-zinc-400 font-bold">{{ c.name[0] | upper }}</div>
+                        {% endif %}
+                        <div class="min-w-0 flex-1">
+                            <div class="flex items-center gap-2 min-w-0">
+                                <span class="text-cream font-medium truncate">{{ c.name }}</span>
+                                {% if c.label == "ora" %}
+                                <span class="shrink-0 text-[11px] px-1.5 py-0.5 rounded-md bg-primary/15 text-primary">ora</span>
+                                {% else %}
+                                <span class="shrink-0 text-[11px] px-1.5 py-0.5 rounded-md bg-zinc-800 text-zinc-400">in passato</span>
+                                {% endif %}
+                            </div>
+                            <p class="text-xs text-zinc-400 mt-0.5">
+                                {%- if imp.format == "extended" -%}
+                                {{ c.hours | hours_it }} di ascolto, {{ c.hours_12m | hours_it if c.hours_12m > 0 else "nessuna" }} nell'ultimo anno
+                                {%- else -%}
+                                {{ c.hours | hours_it }} nell'ultimo anno
+                                {%- endif -%}
+                            </p>
+                            {% if c.latest_release_date %}
+                            <p class="text-xs text-zinc-500 truncate">Ultima uscita: {{ c.latest_release_title }}, {{ c.latest_release_date | it_month | lower }}</p>
+                            {% endif %}
+                            {% if c.reason %}
+                            <p class="text-xs text-amber-300/90 mt-0.5">{{ c.reason[0] | upper }}{{ c.reason[1:] }}</p>
+                            {% endif %}
+                        </div>
+                    </label>
+                </li>
+                {% endfor %}
+            </ul>
+            {% if extras %}
+            <button type="button" data-more class="text-sm text-primary font-medium px-1 py-1">Mostra altri {{ extras }}</button>
+            {% endif %}
+            {% endif %}
+        </div>
+    </details>
+    {% endfor %}
+    <div class="h-20" aria-hidden="true"></div>  {# room for the bar below #}
+</div>
+</form>
+
+<div id="import-dock" class="fixed inset-x-0 z-40 bg-background/95 backdrop-blur border-t border-zinc-800 px-5 py-3">
+    <div class="max-w-3xl mx-auto flex gap-3">
+        <button type="submit" form="confirm-form" id="import-confirm" disabled
+                class="flex-1 {{ btn_primary }} disabled:opacity-40 disabled:active:scale-100">Scegli chi aggiungere</button>
+        <button type="submit" form="discard-form" class="{{ btn_secondary }}">Annulla</button>
+    </div>
+</div>
+{% endif %}
 
 {% if imp.status in ("queued", "running") %}
 <script>
@@ -50,7 +156,7 @@
     function poll() {
         fetch(STATUS, { credentials: "same-origin" })
             .then(function (r) {
-                // Replaced by a newer upload: the reload lands on the upload page.
+                // Replaced or discarded: the reload lands on the upload page.
                 if (r.status === 404) { location.reload(); return null; }
                 if (!r.ok) throw new Error(r.status);
                 return r.json();
@@ -68,6 +174,43 @@
             .catch(function () { setTimeout(poll, 15000); });
     }
     setTimeout(poll, 5000);
+})();
+</script>
+{% elif imp.status == "ready" %}
+<script>
+(function () {
+    var form = document.getElementById("confirm-form");
+    var button = document.getElementById("import-confirm");
+    function update() {
+        var n = form.querySelectorAll('input[name="c"]:checked').length;
+        button.disabled = n === 0;
+        button.textContent = n === 0 ? "Scegli chi aggiungere" : n === 1 ? "Aggiungi 1 artista" : "Aggiungi " + n + " artisti";
+    }
+    form.addEventListener("change", update);
+    form.querySelectorAll("details[data-section]").forEach(function (section) {
+        function boxes(selector) { return section.querySelectorAll(selector + ' input[name="c"]'); }
+        var all = section.querySelector("[data-all]");
+        var none = section.querySelector("[data-none]");
+        var more = section.querySelector("[data-more]");
+        // "Tutti" picks only the rows in sight, never the ones behind "Mostra altri".
+        if (all) all.addEventListener("click", function () {
+            boxes("li:not(.hidden)").forEach(function (b) { b.checked = true; });
+            update();
+        });
+        if (none) none.addEventListener("click", function () {
+            boxes("li").forEach(function (b) { b.checked = false; });
+            update();
+        });
+        if (more) more.addEventListener("click", function () {
+            section.querySelectorAll("li[data-extra]").forEach(function (li) { li.classList.remove("hidden"); });
+            more.remove();
+        });
+    });
+    form.addEventListener("submit", function () {
+        button.disabled = true;
+        button.textContent = "Aggiungo…";
+    });
+    update();  // the browser may restore ticked boxes on back
 })();
 </script>
 {% endif %}

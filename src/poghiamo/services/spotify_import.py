@@ -26,19 +26,32 @@ from typing import Annotated, Literal
 
 import requests
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.orm.exc import StaleDataError
 
-from poghiamo.database.models import Artist, Follow, ImportCandidate, SpotifyImport
+from poghiamo.database.models import (
+    FOLLOW_FROM_IMPORT,
+    Artist,
+    Follow,
+    ImportCandidate,
+    SpotifyImport,
+)
+from poghiamo.services import notifications
 from poghiamo.services.artist_search import normalize_name
 from poghiamo.services.feed import now_utc_naive
+from poghiamo.services.follows import follow_artist
 
 logger = logging.getLogger(__name__)
 
 MAX_ARTISTS = 600
 TEXT_MAX = 200
-# Statuses of an import that is still the user's current one.
+# Every status: confirmed and discarded imports are deleted at once.
 OPEN = ("queued", "running", "ready", "failed")
+# Sections of the review page, in page order.
+SECTIONS = ("active", "check", "inactive", "not_found", "removed", "followed")
+# The review page shows the artists holding this share of the listening; the
+# rest of each section sits behind "Mostra altri".
+SHOW_MASS = 0.8
 
 Month = Annotated[str, Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")]
 Text = Annotated[str, Field(max_length=TEXT_MAX)]
@@ -81,7 +94,7 @@ class ImportRunning(Exception):
 
 
 def current_import(db, user) -> SpotifyImport | None:
-    """The user's latest import still open (not confirmed nor discarded)."""
+    """The user's latest import (confirmed and discarded ones are gone)."""
     return (
         db.query(SpotifyImport)
         .filter(SpotifyImport.user_id == user.id, SpotifyImport.status.in_(OPEN))
@@ -268,6 +281,14 @@ def _latest_release(releases: list[dict]) -> tuple[date, str] | None:
     return best
 
 
+def _name_key(name: str) -> str:
+    """A name as compared with Deezer's: no punctuation nor spaces, so Spotify's
+    "Barry Can't Swim" meets Deezer's "Barry Can’t Swim". A name made only of
+    symbols ("!!!") keeps them."""
+    normalized = normalize_name(name)
+    return re.sub(r"[\W_]+", "", normalized) or normalized
+
+
 @dataclass
 class DeezerMatch:
     deezer_id: int
@@ -279,15 +300,15 @@ class DeezerMatch:
 
 
 def lookup_deezer(name: str, albums: list[str]) -> DeezerMatch | None:
-    """The Deezer page of an artist: among the pages named exactly like it,
+    """The Deezer page of an artist: among the pages with its name (_name_key),
     the one with most of the listened albums, then the one with most fans.
     None when no page has that name."""
-    key = normalize_name(name)
+    key = _name_key(name)
     found = _deezer_get("search/artist", {"q": name, "limit": 15}).get("data") or []
     pages = [
         a
         for a in found
-        if isinstance(a, dict) and a.get("id") and normalize_name(a.get("name") or "") == key
+        if isinstance(a, dict) and a.get("id") and _name_key(a.get("name") or "") == key
     ]
     pages.sort(key=lambda a: -(a.get("nb_fan") or 0))
     listened = {_title_key(a) for a in albums} - {""}
@@ -442,6 +463,7 @@ def _finish(db, imp: SpotifyImport, today: date) -> None:
     imp.status = "ready"
     imp.finished_at = now_utc_naive()
     imp.progress = len(candidates)
+    notifications.queue_import_ready(db, imp.user_id, imp.id, imp.finished_at)
     sections: dict[str, int] = {}
     for c in candidates:
         sections[c.section] = sections.get(c.section, 0) + 1
@@ -521,12 +543,68 @@ def retry(imp: SpotifyImport) -> None:
 
 
 def purge_expired(db, *, now=None) -> int:
-    """Nightly: confirmed or discarded imports, and any import uploaded more
-    than KEEP_DAYS ago, whatever its state. The caller commits."""
+    """Nightly: any import uploaded more than KEEP_DAYS ago, whatever its state.
+    The caller commits."""
     now = now or now_utc_naive()
-    expired = or_(
-        SpotifyImport.status == "done", SpotifyImport.created_at < now - timedelta(days=KEEP_DAYS)
-    )
+    expired = SpotifyImport.created_at < now - timedelta(days=KEEP_DAYS)
     ids = select(SpotifyImport.id).where(expired)
     db.query(ImportCandidate).filter(ImportCandidate.import_id.in_(ids)).delete(synchronize_session=False)
     return db.query(SpotifyImport).filter(expired).delete(synchronize_session=False)
+
+
+# The review page.
+
+
+def review(db, imp: SpotifyImport) -> dict[str, list[tuple[ImportCandidate, bool]]]:
+    """The candidates by section, best ranked first, each with whether it lies
+    past the first SHOW_MASS of the listening (behind "Mostra altri")."""
+    out: dict[str, list] = {s: [] for s in SECTIONS}
+    mass = 0.0
+    for c in (
+        db.query(ImportCandidate)
+        .filter(ImportCandidate.import_id == imp.id)
+        .order_by(ImportCandidate.position)
+    ):
+        out[c.section if c.section in out else "check"].append((c, mass >= SHOW_MASS))
+        mass += c.score
+    return out
+
+
+def delete_import(db, import_id: int) -> None:
+    """The caller commits. A push still owed for it finds nothing and is dropped."""
+    db.query(ImportCandidate).filter(ImportCandidate.import_id == import_id).delete(
+        synchronize_session=False
+    )
+    db.query(SpotifyImport).filter(SpotifyImport.id == import_id).delete(synchronize_session=False)
+
+
+def confirm(db, user, imp: SpotifyImport, candidate_ids: set[int]) -> int:
+    """Follow the chosen candidates of a ready import, then delete it. Rows are
+    followed best ranked first: the scan queue takes imported artists in id
+    order, so the user's favourites get their dates first. A removed follow
+    comes back only if its row was chosen, and ids from another import are
+    ignored. Returns how many artists the user follows now and did not before.
+    The caller commits."""
+
+    def active_follows() -> int:
+        return db.query(Follow).filter(Follow.user_id == user.id, Follow.state == "active").count()
+
+    before = active_follows()
+    chosen = (
+        db.query(ImportCandidate)
+        .filter(
+            ImportCandidate.import_id == imp.id,
+            ImportCandidate.id.in_(candidate_ids),
+            ImportCandidate.section != "followed",
+        )
+        .order_by(ImportCandidate.position)
+        .all()
+    )
+    for c in chosen:
+        follow_artist(
+            db, user, c.name, deezer_id=c.deezer_id, image_url=c.image_url, source=FOLLOW_FROM_IMPORT
+        )
+    db.flush()
+    added = active_follows() - before
+    delete_import(db, imp.id)
+    return added

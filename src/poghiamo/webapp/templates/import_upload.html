@@ -23,8 +23,9 @@
         <p class="text-zinc-400">Se carichi un nuovo file, prende il suo posto.</p>
         <a href="/artists/import/{{ current.id }}" class="inline-block text-primary font-medium">Scegli chi seguire</a>
         {% else %}
-        <p class="text-cream">L'ultima importazione non è riuscita.</p>
-        <p class="text-zinc-400">Carica di nuovo il file per riprovare.</p>
+        <p class="text-cream">L'ultima importazione si è interrotta.</p>
+        <p class="text-zinc-400">Puoi riprenderla da dove si era fermata, o caricare un nuovo file al suo posto.</p>
+        <a href="/artists/import/{{ current.id }}" class="inline-block text-primary font-medium">Riprendila</a>
         {% endif %}
     </div>
     {% endif %}

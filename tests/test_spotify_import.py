@@ -316,6 +316,21 @@ def test_status_follows_the_lookup(client, db, alice, payload, web):
     assert "Ho controllato 1 artisti su 6" in client.get(f"/artists/import/{imp_id}").text
 
 
+@pytest.mark.parametrize(
+    "spotify, deezer, same",
+    [
+        ("Barry Can't Swim", "Barry Can’t Swim", True),
+        ("AC/DC", "ACDC", True),
+        ("Rareș", "Rares", True),
+        ("!!!", "!!!", True),
+        ("!!!", "Chk Chk Chk", False),
+        ("Marco Castello", "Marco Castello Trio", False),
+    ],
+)
+def test_names_meet_their_deezer_spelling(spotify, deezer, same):
+    assert (spotify_import._name_key(spotify) == spotify_import._name_key(deezer)) is same
+
+
 def test_without_album_titles_the_most_followed_page_wins(web):
     web.search["Omonimo"] = [page(1, "Omonimo", 10), page(2, "omonimo", 5000)]
     web.albums[2] = [release("Primo", "2026-01-01")]
@@ -505,7 +520,7 @@ def test_an_upload_racing_the_claim_is_refused(client, db, alice, payload):
 def test_nightly_purge(client, db, alice, payload):
     data = spotify_import.ImportIn(**payload)
     now = datetime(2026, 12, 19, 4, 30)
-    ages = {"done": 0, "ready": 2, "failed": 8, "running": 9}
+    ages = {"queued": 10, "ready": 2, "failed": 8, "running": 9}
     for status, days in ages.items():
         user = make_user(db, username=f"u-{status}")
         imp = spotify_import.create_import(db, user, data)
@@ -552,3 +567,219 @@ def test_deezer_calls_are_spaced_and_retried(monkeypatch):
     answers[:] = [requests.ConnectionError()] * spotify_import.DEEZER_TRIES
     with pytest.raises(spotify_import._DeezerDown):
         spotify_import._deezer_get("search/artist", {"q": "x"})
+
+
+
+# The push, the review page, confirming and discarding.
+
+import json as _json  # noqa: E402
+
+from poghiamo.database.models import Notification, PushSubscription  # noqa: E402
+from poghiamo.services import notifications  # noqa: E402
+from poghiamo.webapp import app as webapp  # noqa: E402
+
+NIGHT = datetime(2026, 12, 19, 22, 30)  # 23:30 in Rome, quiet hours
+
+
+@pytest.fixture
+def pushes(monkeypatch):
+    sent = []
+    monkeypatch.setattr(notifications, "VAPID_PUBLIC_KEY", "pub")
+    monkeypatch.setattr(notifications, "VAPID_PRIVATE_KEY", "priv")
+    monkeypatch.setattr(
+        notifications, "webpush", lambda subscription_info, data, **kw: sent.append(_json.loads(data))
+    )
+    return sent
+
+
+def device(db, user):
+    db.add(PushSubscription(user_id=user.id, endpoint="https://push.test/1", p256dh="k", auth="a", device="iPhone"))
+    db.commit()
+
+
+def ready_import(client, db, alice, payload):
+    """The contract payload looked up: Zen Sounds and I Cani to check, Marco
+    Castello active, Vecchio Amore inactive, Diodato followed, One Hit not found."""
+    follow(db, alice, "Diodato", deezer_id=400)
+    imp_id = _upload(client, payload).json()["id"]
+    drain(db)
+    return imp_id
+
+
+def test_a_ready_import_is_pushed_even_at_night(client, db, alice, payload, web, pushes):
+    device(db, alice)
+    imp_id = ready_import(client, db, alice, payload)
+    row = db.query(Notification).one()
+    assert (row.user_id, row.kind, row.ref) == (alice.id, "import_ready", imp_id)
+    db.add(Notification(user_id=alice.id, kind="new_in_zone", ref=12345, created_at=NIGHT))
+    db.commit()
+
+    assert notifications.send_pending(db, now=NIGHT) == 1
+    db.commit()
+    assert pushes == [{
+        "title": "Importazione da Spotify pronta",
+        "body": "Ho controllato i tuoi artisti: 5 da cui scegliere chi seguire.",
+        "url": f"/artists/import/{imp_id}",
+        "tag": "import",
+    }]
+    # The concert news waits for the morning.
+    assert db.query(Notification).filter(Notification.sent_at.is_(None)).one().kind == "new_in_zone"
+
+
+def test_no_device_no_push_row(client, db, alice, payload, web, pushes):
+    ready_import(client, db, alice, payload)
+    assert db.query(Notification).count() == 0
+
+
+def test_a_push_for_an_import_already_handled_is_dropped(client, db, alice, payload, web, pushes):
+    device(db, alice)
+    imp_id = ready_import(client, db, alice, payload)
+    client.post(f"/artists/import/{imp_id}/discard")
+    assert notifications.send_pending(db, now=NIGHT) == 0
+    db.commit()
+    assert pushes == [] and db.query(Notification).one().sent_at is not None
+
+
+def test_waiting_page_says_how_the_user_will_know(client, db, alice, payload, pushes):
+    imp_id = _upload(client, payload).json()["id"]
+    assert "lo trovi in Artisti" in client.get(f"/artists/import/{imp_id}").text
+    device(db, alice)
+    assert "Ti mando una notifica" in client.get(f"/artists/import/{imp_id}").text
+
+
+def test_review_page(client, db, alice, payload, web):
+    imp_id = ready_import(client, db, alice, payload)
+    page_html = client.get(f"/artists/import/{imp_id}").text
+    titles = ["Attivi (1)", "Da guardare (2)", "Probabilmente inattivi (1)", "Non trovati (1)", "Già seguiti (1)"]
+    assert [page_html.index(t) for t in titles] == sorted(page_html.index(t) for t in titles)
+    assert "Rimossi da te" not in page_html  # empty sections are left out
+    rows = rows_by_name(db, imp_id)
+    # Diodato is a name in a list, not a choice.
+    assert f'value="{rows["Diodato"].id}"' not in page_html and f'value="{rows["One Hit"].id}"' in page_html
+    assert " checked" not in page_html
+    # The first 80% of the listening is in sight: I Cani and One Hit come after it.
+    assert page_html.count("Mostra altri 1") == 2
+    assert "Ultima uscita: Contenta tu (Deluxe), marzo 2025" in page_html
+    assert "Gruppo sciolto nel 2021" in page_html
+    assert ">4 ore di ascolto, 4 ore nell'ultimo anno<" in page_html
+    assert ">10 ore di ascolto, nessuna nell'ultimo anno<" in page_html
+
+
+def test_confirm_follows_the_chosen_in_rank_order(client, db, alice, payload, web):
+    imp_id = ready_import(client, db, alice, payload)
+    rows = rows_by_name(db, imp_id)
+    bob = make_user(db, username="bob")
+    other = spotify_import.create_import(db, bob, spotify_import.ImportIn(**payload))
+    db.commit()
+    stranger = other.candidates[0].id
+    chosen = [rows[n].id for n in ("One Hit", "I Cani", "Vecchio Amore", "Marco Castello", "Diodato")] + [stranger]
+
+    resp = client.post(f"/artists/import/{imp_id}/confirm", data={"c": chosen}, follow_redirects=False)
+    assert resp.headers["location"] == "/artists?imported=4"
+    db.expire_all()
+    follows = (
+        db.query(Follow).join(Artist).filter(Follow.user_id == alice.id, Follow.source == "import")
+        .order_by(Artist.id).all()
+    )
+    assert [f.artist.name for f in follows] == ["Marco Castello", "Vecchio Amore", "I Cani", "One Hit"]
+    assert follows[0].artist.deezer_id == 200 and follows[0].artist.image_url == "https://img.test/200.jpg"
+    assert follows[3].artist.deezer_id is None
+    assert db.get(SpotifyImport, imp_id) is None
+    assert db.query(ImportCandidate).filter(ImportCandidate.import_id == imp_id).count() == 0
+    assert db.query(Follow).filter(Follow.user_id == bob.id).count() == 0
+    # Confirming twice does nothing.
+    again = client.post(f"/artists/import/{imp_id}/confirm", data={"c": chosen}, follow_redirects=False)
+    assert again.headers["location"] == "/artists"
+
+
+def test_a_removed_artist_comes_back_only_if_chosen(client, db, alice, payload, web):
+    follow(db, alice, "Marco Castello", deezer_id=200, state="removed")
+    imp_id = _upload(client, payload).json()["id"]
+    drain(db)
+    rows = rows_by_name(db, imp_id)
+    assert rows["Marco Castello"].section == "removed"
+    client.post(f"/artists/import/{imp_id}/confirm", data={"c": [rows["I Cani"].id]})
+    db.expire_all()
+    castello = db.query(Follow).join(Artist).filter(Artist.name == "Marco Castello").one()
+    assert castello.state == "removed"
+
+    imp_id = _upload(client, payload).json()["id"]
+    drain(db)
+    chosen = rows_by_name(db, imp_id)["Marco Castello"].id
+    client.post(f"/artists/import/{imp_id}/confirm", data={"c": [chosen]})
+    db.expire_all()
+    castello = db.query(Follow).join(Artist).filter(Artist.name == "Marco Castello").one()
+    assert (castello.state, castello.source) == ("active", "import")
+
+
+def test_only_a_ready_import_can_be_confirmed(client, db, alice, payload, web):
+    imp_id = _upload(client, payload).json()["id"]
+    chosen = [c.id for c in db.get(SpotifyImport, imp_id).candidates]
+    resp = client.post(f"/artists/import/{imp_id}/confirm", data={"c": chosen}, follow_redirects=False)
+    assert resp.headers["location"] == "/artists"
+    assert db.query(Follow).count() == 0 and db.get(SpotifyImport, imp_id) is not None
+
+
+def test_discard_is_for_the_owner(client, db, alice, payload):
+    imp_id = _upload(client, payload).json()["id"]
+    client.post("/logout")
+    make_user(db, username="bob", password="testpass123")
+    login(client, "bob", "testpass123")
+    client.post(f"/artists/import/{imp_id}/discard")
+    assert db.get(SpotifyImport, imp_id) is not None
+
+    client.post("/logout")
+    login(client, "alice", "testpass123")
+    resp = client.post(f"/artists/import/{imp_id}/discard", follow_redirects=False)
+    assert resp.headers["location"] == "/artists"
+    db.expire_all()
+    assert db.query(SpotifyImport).count() == db.query(ImportCandidate).count() == 0
+    assert client.get(f"/api/import/{imp_id}/status").status_code == 404
+
+
+def test_artists_page_entry_and_banners(client, db, alice, payload, web, monkeypatch):
+    page_html = client.get("/artists").text
+    assert 'href="/artists/import"' in page_html and "Importa da Spotify" in page_html
+
+    imp_id = _upload(client, payload).json()["id"]
+    page_html = client.get("/artists").text
+    assert "Sto controllando gli artisti" in page_html and f'href="/artists/import/{imp_id}"' in page_html
+    assert 'href="/artists/import"' not in page_html
+    drain(db)
+    assert "è pronta: scegli chi seguire" in client.get("/artists").text
+
+    monkeypatch.setattr(
+        webapp.pipeline, "scan_queue", lambda db, days: {"new": 120, "imports_wait": False}
+    )
+    page_html = client.get("/artists?imported=4").text
+    assert "Aggiunti 4 artisti. Cerco i loro concerti: le date arrivano entro circa 30 minuti." in page_html
+    assert "Nessun artista nuovo" in client.get("/artists?imported=0").text
+
+
+@pytest.mark.parametrize(
+    "new, wait, text",
+    [
+        (5, False, "arrivano tra pochi minuti"),
+        (100, False, "arrivano entro circa 25 minuti"),
+        (250, False, "arrivano entro circa un'ora"),
+        (600, False, "arrivano entro circa 2 ore"),
+        (600, True, "arriveranno, ma ora la ricerca va più piano del solito"),
+    ],
+)
+def test_first_scans_eta(monkeypatch, new, wait, text):
+    monkeypatch.setattr(webapp.pipeline, "scan_queue", lambda db, days: {"new": new, "imports_wait": wait})
+    monkeypatch.setattr(webapp, "_FIRST_SCAN_SECONDS", 15)
+    assert webapp._first_scans_eta(None) == text
+
+
+@pytest.mark.parametrize(
+    "hours, text", [(0.4, "meno di un'ora"), (1.0, "1 ora"), (2.5, "2,5 ore"), (4.0, "4 ore"), (53.4, "53 ore")]
+)
+def test_hours_in_italian(hours, text):
+    assert webapp._hours_it(hours) == text
+
+
+def test_privacy_page_describes_the_import(client, alice):
+    page_html = client.get("/privacy").text
+    assert "Importazione da Spotify" in page_html and "sette giorni dopo il caricamento" in page_html
+    assert "collegherai Spotify" not in page_html

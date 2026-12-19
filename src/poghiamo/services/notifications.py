@@ -9,10 +9,14 @@ collect() turns what happened into Notification rows, once per (user, kind, ref)
   saved_reminder  a saved concert exactly one week away;
   saved_stale     a saved upcoming concert the sources stopped listing, which is
                   often a cancellation or a change of date;
-  ops             the home PC alerts, to admins.
-Only users with a subscribed device and that kind switched on get rows.
+  ops             the home PC alerts, to admins;
+  import_ready    a Spotify import looked up and ready for the user to choose
+                  from, queued by services.spotify_import (ref is the import id).
+Only users with a subscribed device and that kind switched on get rows; the
+import push has no switch, since the user just asked for it.
 send_pending() delivers them outside quiet hours (22 to 9, Italian time), one push
-per artist when a scan found several dates at once.
+per artist when a scan found several dates at once. The import push goes out at
+any hour: the user is waiting for it.
 """
 
 from __future__ import annotations
@@ -49,6 +53,8 @@ EXPIRE = dt.timedelta(days=3)  # not delivered by then: dropped, it is old news
 MAX_ATTEMPTS = 5
 TTL_SECONDS = 24 * 3600  # how long the push service keeps it for an offline phone
 OPS_KINDS = ("home_down", "home_up", "home_still_down")
+EVENT_KINDS = ("new_in_zone", "saved_reminder", "saved_stale")  # ref is an Event id
+ANYTIME_KINDS = ("import_ready",)  # sent during quiet hours too
 
 _MONTHS = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio",
            "agosto", "settembre", "ottobre", "novembre", "dicembre"]
@@ -143,22 +149,32 @@ def collect(db: Session, now: dt.datetime | None = None) -> int:
     return len(added)
 
 
+def queue_import_ready(db: Session, user_id: int, import_id: int, now: dt.datetime | None = None) -> bool:
+    """Owe the user a push for their finished import, if they have a device to
+    get it. The caller commits."""
+    if not configured() or db.query(PushSubscription.id).filter_by(user_id=user_id).first() is None:
+        return False
+    db.add(Notification(user_id=user_id, kind="import_ready", ref=import_id, created_at=now or now_utc_naive()))
+    return True
+
+
 # --- send ---
 
 
 def send_pending(db: Session, now: dt.datetime | None = None) -> int:
-    """Deliver the pending notifications, unless it is quiet hours. Returns how
-    many pushes went out; the caller commits."""
+    """Deliver the pending notifications; during quiet hours only the kinds that
+    cannot wait. Returns how many pushes went out; the caller commits."""
     if not configured():
         return 0
     now = now or now_utc_naive()
+    pending = db.query(Notification).filter(Notification.sent_at.is_(None))
     if in_quiet_hours(now):
-        return 0
-    pending = db.query(Notification).filter(Notification.sent_at.is_(None)).order_by(Notification.id).all()
+        pending = pending.filter(Notification.kind.in_(ANYTIME_KINDS))
+    pending = pending.order_by(Notification.id).all()
     events = {
         e.id: e
         for e in db.query(Event).filter(
-            Event.id.in_({n.ref for n in pending if n.kind != "ops"})
+            Event.id.in_({n.ref for n in pending if n.kind in EVENT_KINDS})
         )
     }
     groups: dict[tuple, list[Notification]] = defaultdict(list)
@@ -255,6 +271,23 @@ def _payload(db: Session, kind: str, rows: list[Notification], events: dict) -> 
             "body": ops.body.split("\n", 1)[0],
             "url": "/settings/admin/home",
             "tag": "home",
+        }
+    if kind == "import_ready":
+        from poghiamo.database.models import ImportCandidate, SpotifyImport
+
+        imp = db.get(SpotifyImport, rows[0].ref)
+        if imp is None or imp.status != "ready":  # confirmed or discarded meanwhile
+            return None
+        found = (
+            db.query(ImportCandidate)
+            .filter(ImportCandidate.import_id == imp.id, ImportCandidate.section != "followed")
+            .count()
+        )
+        return {
+            "title": "Importazione da Spotify pronta",
+            "body": f"Ho controllato i tuoi artisti: {found} da cui scegliere chi seguire.",
+            "url": f"/artists/import/{imp.id}",
+            "tag": "import",
         }
     evs = sorted((events[n.ref] for n in rows if n.ref in events), key=lambda e: e.date)
     if not evs:

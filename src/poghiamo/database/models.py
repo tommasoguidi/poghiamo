@@ -134,15 +134,16 @@ class PushSubscription(Base):
 
 class Notification(Base):
     """A push notification owed to a user, created by services.notifications and
-    sent outside quiet hours. `ref` is the Event id, or the OpsEvent id for kind
-    "ops"; the unique key makes each one happen once."""
+    sent outside quiet hours. `ref` is the Event id, the OpsEvent id for kind
+    "ops", the SpotifyImport id for "import_ready"; the unique key makes each one
+    happen once."""
 
     __tablename__ = "notifications"
     __table_args__ = (UniqueConstraint("user_id", "kind", "ref"),)
 
     id = Column(Integer, primary_key=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
-    kind = Column(String, nullable=False)  # new_in_zone | saved_reminder | saved_stale | ops
+    kind = Column(String, nullable=False)  # new_in_zone | saved_reminder | saved_stale | ops | import_ready
     ref = Column(Integer, nullable=False)
     created_at = Column(DateTime, nullable=False)
     sent_at = Column(DateTime, nullable=True)
@@ -337,11 +338,10 @@ class SavedEvent(Base):
 class SpotifyImport(Base):
     """A Spotify data export a user uploaded, as the per-artist aggregates the
     browser computed (static/js/spotify_import.js): never the export itself.
-    Deleted at confirmation, or 7 days after it is ready.
+    Deleted when the user confirms or discards it, or 7 days after the upload.
 
     status: queued (waiting for the scheduler), running (artists being looked
-    up on Deezer and Wikidata), ready (the user picks whom to follow), failed,
-    done (confirmed or discarded, about to be deleted)."""
+    up on Deezer and Wikidata), ready (the user picks whom to follow), failed."""
 
     __tablename__ = "spotify_imports"
     # Ids never reused, here and in import_candidates: the import thread may

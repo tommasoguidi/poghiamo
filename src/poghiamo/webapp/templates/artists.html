@@ -35,6 +35,25 @@
 </style>
 
 <div class="max-w-3xl mx-auto px-6 pt-6 space-y-6">
+    {% if imported is defined %}
+    <div class="px-4 py-3 bg-emerald-500/10 border border-emerald-500/30 rounded-xl text-emerald-300 text-sm">
+        {% if imported == 0 %}Nessun artista nuovo: quelli che hai scelto li seguivi già.
+        {% elif imported == 1 %}Aggiunto 1 artista. Cerco i suoi concerti: le date {{ imported_eta }}.
+        {% else %}Aggiunti {{ imported }} artisti. Cerco i loro concerti: le date {{ imported_eta }}.{% endif %}
+    </div>
+    {% elif spotify_import %}
+    <a href="/artists/import/{{ spotify_import.id }}"
+       class="flex items-center justify-between gap-3 px-4 py-3 bg-primary/10 border border-primary/30 rounded-2xl text-sm text-cream">
+        <span>
+            {% if spotify_import.status in ("queued", "running") %}Sto controllando gli artisti della tua importazione da Spotify.
+            {% elif spotify_import.status == "ready" %}La tua importazione da Spotify è pronta: scegli chi seguire.
+            {% else %}L'importazione da Spotify si è interrotta: puoi riprovare.{% endif %}
+        </span>
+        <svg class="w-4 h-4 shrink-0 text-primary" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+             stroke-linecap="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+    </a>
+    {% endif %}
+
     {% if follows %}
     <section class="space-y-3">
         <div class="flex items-center justify-between gap-3">
@@ -74,10 +93,18 @@
             </li>
             {% endfor %}
         </ul>
+        {% if not spotify_import %}
+        <div class="text-center pt-2">
+            <a href="/artists/import" class="inline-block text-sm text-zinc-400 hover:text-primary transition-colors px-3 py-2">Importa artisti da Spotify</a>
+        </div>
+        {% endif %}
     </section>
     {% else %}
-    <div class="text-center py-12 text-zinc-500 text-sm">
-        Non ami ancora nessun artista: cercane uno per cominciare.
+    <div class="text-center py-12 text-zinc-500 text-sm space-y-4">
+        <p>Non ami ancora nessun artista: cercane uno per cominciare, oppure parti da quelli che ascolti su Spotify.</p>
+        {% if not spotify_import %}
+        <a href="/artists/import" class="inline-block bg-zinc-800 hover:bg-zinc-700 text-cream font-semibold py-3 px-5 rounded-xl active:scale-95 transition-all">Importa da Spotify</a>
+        {% endif %}
     </div>
     {% endif %}
     <div class="h-20 md:hidden" aria-hidden="true"></div>  {# room for the docked search bar #}

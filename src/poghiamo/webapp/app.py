@@ -4,6 +4,7 @@ import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Annotated
 
 import requests
 from fastapi import Depends, FastAPI, Form, Request
@@ -16,6 +17,7 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from poghiamo.config import (
     HOME_PROBE_MINUTES,
+    NEW_ARTIST_POLL_SECONDS,
     SCAN_INTERVAL_DAYS,
     SECRET_KEY,
     SESSION_HTTPS_ONLY,
@@ -600,6 +602,7 @@ def offline_page(request: Request):
 @app.get("/artists", response_class=HTMLResponse)
 def artists_page(
     request: Request,
+    imported: int | None = None,
     db: Session = Depends(get_db),
     user: User = Depends(require_user),
 ):
@@ -616,11 +619,17 @@ def artists_page(
         "deezer": [f.artist.deezer_id for f in follows if f.artist.deezer_id is not None],
         "names": [f.artist.name_normalized for f in follows],
     }
-    return templates.TemplateResponse(
-        request=request,
-        name="artists.html",
-        context={"user": user, "follows": follows, "followed": followed},
-    )
+    context = {
+        "user": user,
+        "follows": follows,
+        "followed": followed,
+        "spotify_import": spotify_import.current_import(db, user),
+    }
+    # Back from confirming an import: how many were added, and when their dates come.
+    if imported is not None:
+        context["imported"] = max(imported, 0)
+        context["imported_eta"] = _first_scans_eta(db) if imported > 0 else None
+    return templates.TemplateResponse(request=request, name="artists.html", context=context)
 
 
 @app.get("/api/artists/search")
@@ -716,12 +725,40 @@ def _period_it(month: str) -> str:
     return f"{_IT_MONTHS[int(number) - 1]} {year}"
 
 
+def _hours_it(hours: float) -> str:
+    if hours < 1:
+        return "meno di un'ora"
+    if hours < 10 and round(hours, 1) != int(hours):
+        return f"{hours:.1f}".replace(".", ",") + " ore"
+    return "1 ora" if int(hours) == 1 else f"{int(hours)} ore"
+
+
 templates.env.filters["period_it"] = _period_it
+templates.env.filters["hours_it"] = _hours_it
+
+# A first scan, from one new-artist tick to the next: the poll interval plus
+# the scan itself (rockol's pacing dominates).
+_FIRST_SCAN_SECONDS = NEW_ARTIST_POLL_SECONDS + 5
+
+
+def _first_scans_eta(db) -> str:
+    """When the artists just added will have their dates, as the end of a sentence."""
+    queue = pipeline.scan_queue(db, SCAN_INTERVAL_DAYS)
+    if queue["imports_wait"]:
+        return "arriveranno, ma ora la ricerca va più piano del solito"
+    minutes = queue["new"] * _FIRST_SCAN_SECONDS / 60
+    if minutes <= 3:
+        return "arrivano tra pochi minuti"
+    if minutes < 50:
+        return f"arrivano entro circa {5 * round(minutes / 5)} minuti"
+    if minutes < 90:
+        return "arrivano entro circa un'ora"
+    return f"arrivano entro circa {round(minutes / 60)} ore"
 
 
 def _own_import(db, user, import_id: int) -> SpotifyImport | None:
     imp = db.get(SpotifyImport, import_id)
-    if imp is None or imp.user_id != user.id or imp.status == "done":
+    if imp is None or imp.user_id != user.id:
         return None
     return imp
 
@@ -771,11 +808,38 @@ def import_page(
     imp = _own_import(db, user, import_id)
     if imp is None:
         return RedirectResponse("/artists/import", status_code=303)
-    return templates.TemplateResponse(
-        request=request,
-        name="import_review.html",
-        context={"user": user, "imp": imp, "total": spotify_import.candidate_count(db, imp)},
-    )
+    context = {"user": user, "imp": imp, "total": spotify_import.candidate_count(db, imp)}
+    if imp.status == "ready":
+        context["sections"] = spotify_import.review(db, imp)
+    else:
+        context["push"] = notifications.configured() and (
+            db.query(PushSubscription.id).filter_by(user_id=user.id).first() is not None
+        )
+    return templates.TemplateResponse(request=request, name="import_review.html", context=context)
+
+
+@app.post("/artists/import/{import_id}/confirm")
+def import_confirm(
+    import_id: int,
+    c: Annotated[list[int], Form()] = [],
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user),
+):
+    imp = _own_import(db, user, import_id)
+    if imp is None or imp.status != "ready":
+        return RedirectResponse("/artists", status_code=303)
+    added = spotify_import.confirm(db, user, imp, set(c))
+    db.commit()
+    return RedirectResponse(f"/artists?imported={added}", status_code=303)
+
+
+@app.post("/artists/import/{import_id}/discard")
+def import_discard(import_id: int, db: Session = Depends(get_db), user: User = Depends(require_user)):
+    # Allowed while the lookup runs too: the import thread drops a deleted import.
+    if _own_import(db, user, import_id) is not None:
+        spotify_import.delete_import(db, import_id)
+        db.commit()
+    return RedirectResponse("/artists", status_code=303)
 
 
 @app.post("/artists/import/{import_id}/retry")
