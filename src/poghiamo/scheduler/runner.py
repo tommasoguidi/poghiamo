@@ -14,6 +14,8 @@ Jobs:
   - nightly DICE slug resolution from DICE's artist sitemap, when due;
   - every few seconds, in its own thread: the MusicBrainz identification
     (MBID, country) of newly followed artists, one at a time;
+  - in its own thread too, the lookup of uploaded Spotify imports on Deezer
+    and Wikidata (services.spotify_import), one import at a time;
   - the events scans, the only place where the app talks to the event sources,
     one artist at a time in two lanes: newly added artists within seconds, and
     a slow trickle of refreshes for artists whose SCAN_INTERVAL_DAYS ran out.
@@ -50,17 +52,21 @@ def run_backup():
 
 def run_purge_reset_links():
     """The privacy notice promises reset links are gone after 72 hours, also the
-    ones nobody used. Old home probes go in the same nightly pass."""
+    ones nobody used, and Spotify imports within a week. Old home probes go in
+    the same nightly pass."""
     from poghiamo.database.engine import SessionLocal
-    from poghiamo.services import home_probe, password_reset
+    from poghiamo.services import home_probe, password_reset, spotify_import
 
     db = SessionLocal()
     try:
         removed = password_reset.purge_expired(db)
         probes = home_probe.prune(db)
+        imports = spotify_import.purge_expired(db)
         db.commit()
         if removed:
             logger.info(f"Removed {removed} expired password reset link(s).")
+        if imports:
+            logger.info(f"Removed {imports} Spotify import(s), confirmed or expired.")
         if probes:
             logger.info(f"Removed {probes} home probe(s) older than {home_probe.KEEP_DAYS} days.")
     except Exception as e:
@@ -270,6 +276,62 @@ def _enrichment_loop(stop: threading.Event):
             logger.error(f"Enrichment loop: {e}", exc_info=True)
 
 
+# Spotify imports are looked up in their own thread as well: Deezer and
+# Wikidata are not event sources, and the minutes a large import takes must not
+# hold up the scan lanes. Imports go one at a time, oldest first.
+IMPORT_POLL_SECONDS = 10
+IMPORT_RETRY_SECONDS = 120
+IMPORT_MAX_FAILURES = 6
+_import_failures: dict[int, int] = {}
+
+
+def run_imports() -> float:
+    """Move the imports on until none is left or a step fails. Returns the
+    seconds to wait before the next call. A step that keeps failing (Deezer
+    down for a quarter of an hour, or a bug) fails its import, which the user
+    can retry, and the queue moves on."""
+    from poghiamo.database.engine import SessionLocal
+    from poghiamo.services import spotify_import
+
+    db = SessionLocal()
+    try:
+        while True:
+            try:
+                import_id = spotify_import.process_next(db)
+            except spotify_import.StepFailed as e:
+                down = isinstance(e, spotify_import.LookupUnavailable)
+                failures = _import_failures.get(e.import_id, 0) + 1
+                if not down:
+                    logger.error(f"Import id={e.import_id}: step failed: {e}", exc_info=e.__cause__)
+                if failures < IMPORT_MAX_FAILURES:
+                    _import_failures[e.import_id] = failures
+                    if down:
+                        logger.info(
+                            f"Import id={e.import_id}: Deezer unavailable ({e}), "
+                            f"attempt {failures}, again in {IMPORT_RETRY_SECONDS} s."
+                        )
+                    return IMPORT_RETRY_SECONDS
+                _import_failures.pop(e.import_id, None)
+                spotify_import.mark_failed(db, e.import_id, "deezer" if down else "error")
+                logger.warning(f"Import id={e.import_id} failed after {failures} attempts.")
+                return IMPORT_RETRY_SECONDS
+            if import_id is None:
+                return IMPORT_POLL_SECONDS
+            _import_failures.pop(import_id, None)
+    finally:
+        db.close()
+
+
+def _import_loop(stop: threading.Event):
+    delay = IMPORT_POLL_SECONDS
+    while not stop.wait(delay):
+        try:
+            delay = run_imports()
+        except Exception as e:  # never let the thread die
+            logger.error(f"Import loop: {e}", exc_info=True)
+            delay = IMPORT_RETRY_SECONDS
+
+
 def run_dice_slugs():
     """Match followed artists to DICE through its sitemap, when a crawl is due
     (resolve_slugs decides). Blocks this loop for up to an hour, hence a night slot."""
@@ -307,6 +369,9 @@ def main():
 
     threading.Thread(
         target=_enrichment_loop, args=(threading.Event(),), name="enrichment", daemon=True
+    ).start()
+    threading.Thread(
+        target=_import_loop, args=(threading.Event(),), name="imports", daemon=True
     ).start()
     if home_probe.configured():
         threading.Thread(

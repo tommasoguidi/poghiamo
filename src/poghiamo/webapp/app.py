@@ -778,6 +778,15 @@ def import_page(
     )
 
 
+@app.post("/artists/import/{import_id}/retry")
+def import_retry(import_id: int, db: Session = Depends(get_db), user: User = Depends(require_user)):
+    imp = _own_import(db, user, import_id)
+    if imp is not None and imp.status == "failed":
+        spotify_import.retry(imp)
+        db.commit()
+    return RedirectResponse(f"/artists/import/{import_id}", status_code=303)
+
+
 @app.get("/artists/{artist_id}", response_class=HTMLResponse)
 def artist_detail(
     artist_id: int,

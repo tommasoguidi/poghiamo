@@ -150,3 +150,405 @@ def test_account_deletion_removes_imports(client, db, alice, payload):
     db.expire_all()
     assert db.query(User).count() == 0
     assert db.query(SpotifyImport).count() == db.query(ImportCandidate).count() == 0
+
+
+# The lookup, against a fake Deezer and Wikidata.
+
+import re  # noqa: E402
+import threading  # noqa: E402
+from datetime import date, datetime, timedelta  # noqa: E402
+
+import requests  # noqa: E402
+from sqlalchemy import event, text  # noqa: E402
+
+from poghiamo.database.engine import SessionLocal  # noqa: E402
+from poghiamo.database.models import Artist, Follow  # noqa: E402
+from poghiamo.scheduler import runner  # noqa: E402
+from poghiamo.services import spotify_import  # noqa: E402
+
+TODAY = date(2026, 12, 19)
+
+
+class FakeResponse:
+    def __init__(self, body, status=200):
+        self.body, self.status_code = body, status
+
+    def json(self):
+        return self.body
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise requests.HTTPError(f"HTTP {self.status_code}")
+
+
+def page(id, name, fans):
+    return {"id": id, "name": name, "nb_fan": fans, "picture_medium": f"https://img.test/{id}.jpg"}
+
+
+def release(title, day, kind="album"):
+    return {"title": title, "release_date": day, "record_type": kind}
+
+
+class FakeWeb:
+    """Deezer search and album lists, and Wikidata, answered from dicts."""
+
+    def __init__(self):
+        self.search = {
+            "Zen Sounds": [page(100, "Zen Sounds", 9000)],
+            # Two pages with the exact name: the one with fewer fans has the album.
+            "Marco Castello": [page(201, "Marco Castello", 50000), page(200, "Marco Castello", 20000),
+                               page(202, "Marco Castello Trio", 10)],
+            "Vecchio Amore": [page(300, "Vecchio Amore", 800)],
+            "Diodato": [page(400, "Diodato", 300000)],
+            "I Cani": [page(500, "I Cani", 90000)],
+            "One Hit": [page(700, "One Hit Wonder", 5)],
+        }
+        self.albums = {
+            100: [release("Sleep Well", "2026-02-01")],
+            200: [release("Contenta tu (Deluxe)", "2025-03-07"), release("Le canzoni più belle", "2026-06-01", "compile")],
+            201: [release("Greatest Hits", "2024-01-01")],
+            300: [release("Gli anni d'oro", "2019-05-01"), release("Live", "0000-00-00")],
+            500: [release("Glamour", "2013-05-14"), release("Aurora", "2016-01-29", "ep")],
+        }
+        self.wikidata = {300: {"dissolved": "2021-04-01T00:00:00Z"}}
+        self.calls = []
+        self.down = False
+        self.wikidata_down = False
+        self.quota_errors = 0
+
+    def get(self, url, params=None, timeout=None):
+        path = url.removeprefix(spotify_import.DEEZER_API + "/")
+        self.calls.append((path, (params or {}).get("q")))
+        if self.down:
+            raise requests.ConnectionError("down")
+        if self.quota_errors:
+            self.quota_errors -= 1
+            return FakeResponse({"error": {"type": "Exception", "message": "Quota limit exceeded", "code": 4}})
+        if path == "search/artist":
+            return FakeResponse({"data": self.search.get(params["q"], [])})
+        artist_id = int(re.fullmatch(r"artist/(\d+)/albums", path).group(1))
+        return FakeResponse({"data": self.albums.get(artist_id, [])})
+
+    def post(self, url, data=None, headers=None, timeout=None):
+        self.calls.append(("wikidata", None))
+        if self.wikidata_down:
+            raise requests.ConnectionError("down")
+        ids = re.search(r"VALUES \?dz \{([^}]*)\}", data["query"]).group(1)
+        rows = []
+        for dz in re.findall(r'"(\d+)"', ids):
+            for field, value in self.wikidata.get(int(dz), {}).items():
+                rows.append({"dz": {"value": dz}, field: {"value": value}})
+        return FakeResponse({"results": {"bindings": rows}})
+
+    def searched(self, name):
+        return sum(1 for path, q in self.calls if path == "search/artist" and q == name)
+
+
+@pytest.fixture
+def web(monkeypatch):
+    fake = FakeWeb()
+    monkeypatch.setattr(spotify_import, "_http", fake)
+    monkeypatch.setattr(spotify_import, "_pause", lambda seconds: None)
+    monkeypatch.setattr(spotify_import, "DEEZER_GAP", 0)
+    runner._import_failures.clear()
+    return fake
+
+
+def drain(db):
+    for _ in range(1000):
+        if spotify_import.process_next(db, today=TODAY) is None:
+            return
+    raise AssertionError("the import never finished")
+
+
+def rows_by_name(db, imp_id):
+    db.expire_all()
+    return {c.name: c for c in db.query(ImportCandidate).filter(ImportCandidate.import_id == imp_id)}
+
+
+def follow(db, user, name, deezer_id=None, state="active"):
+    from poghiamo.services.artist_search import normalize_name
+
+    artist = Artist(name=name, name_normalized=normalize_name(name), deezer_id=deezer_id,
+                    image_url="https://img.test/known.jpg")
+    db.add(artist)
+    db.flush()
+    db.add(Follow(user_id=user.id, artist_id=artist.id, state=state))
+    db.commit()
+
+
+def test_lookup_sorts_every_artist_into_a_section(client, db, alice, payload, web):
+    follow(db, alice, "Diodato", deezer_id=400)
+    imp_id = _upload(client, payload).json()["id"]
+    drain(db)
+
+    imp = db.get(SpotifyImport, imp_id)
+    assert (imp.status, imp.progress) == ("ready", 6)
+    assert imp.started_at and imp.finished_at
+    rows = rows_by_name(db, imp_id)
+    got = {name: (c.section, c.reason) for name, c in rows.items()}
+    assert got == {
+        "Zen Sounds": ("check", "sembrano suoni per rilassarsi o dormire"),
+        "Marco Castello": ("active", None),
+        "Vecchio Amore": ("inactive", "gruppo sciolto nel 2021"),
+        "Diodato": ("followed", None),
+        "I Cani": ("check", "niente di nuovo da più di due anni"),
+        "One Hit": ("not_found", None),
+    }
+    castello = rows["Marco Castello"]
+    # The page with the listened album, not the one with more fans; compilations skipped.
+    assert (castello.deezer_id, castello.album_overlap) == (200, 1)
+    assert (castello.latest_release_date, castello.latest_release_title) == (date(2025, 3, 7), "Contenta tu (Deluxe)")
+    assert castello.image_url == "https://img.test/200.jpg"
+    assert rows["Vecchio Amore"].latest_release_date == date(2019, 5, 1)  # "0000-00-00" ignored
+    assert rows["Vecchio Amore"].wd_dissolved == 2021
+    # Already followed: no Deezer call, the known page is reused.
+    assert web.searched("Diodato") == 0 and rows["Diodato"].deezer_id == 400
+    assert [path for path, _ in web.calls].count("wikidata") == 1
+
+
+def test_status_follows_the_lookup(client, db, alice, payload, web):
+    imp_id = _upload(client, payload).json()["id"]
+    spotify_import.process_next(db, today=TODAY)  # claim
+    spotify_import.process_next(db, today=TODAY)  # first artist
+    status = client.get(f"/api/import/{imp_id}/status").json()
+    assert status == {"status": "running", "progress": 1, "total": 6}
+    assert "Ho controllato 1 artisti su 6" in client.get(f"/artists/import/{imp_id}").text
+
+
+def test_without_album_titles_the_most_followed_page_wins(web):
+    web.search["Omonimo"] = [page(1, "Omonimo", 10), page(2, "omonimo", 5000)]
+    web.albums[2] = [release("Primo", "2026-01-01")]
+    match = spotify_import.lookup_deezer("Omonimo", [])
+    assert (match.deezer_id, match.overlap) == (2, 0)
+
+
+def test_a_page_already_followed_under_another_name(client, db, alice, payload, web):
+    follow(db, alice, "Marco Castello Band", deezer_id=200, state="removed")
+    imp_id = _upload(client, payload).json()["id"]
+    drain(db)
+    assert rows_by_name(db, imp_id)["Marco Castello"].section == "removed"
+
+
+@pytest.mark.parametrize(
+    "fields, follow_state, expected",
+    [
+        ({}, "active", ("followed", None)),
+        ({}, "removed", ("removed", None)),
+        ({"deezer_id": None}, None, ("not_found", None)),
+        ({"wd_death": 2024, "latest_release_date": date(2025, 1, 1)}, None, ("inactive", "morte nel 2024")),
+        ({"wd_dissolved": 2006, "latest_release_date": date(2024, 5, 1)}, None,
+         ("check", "gruppo sciolto nel 2006, ma c'è un'uscita del 2024")),
+        ({"wd_paused_since": 2022}, None, ("check", "in pausa dal 2022")),
+        ({"wd_paused_since": 2015}, None, ("inactive", "attività ferma dal 2015")),
+        ({"ambient": True}, None, ("check", "sembrano suoni per rilassarsi o dormire")),
+        ({"album_overlap": 0}, None, ("check", "forse un omonimo: su questa pagina non c'è nessuno dei tuoi album")),
+        ({"album_overlap": 0, "albums": []}, None, ("active", None)),  # account data: no titles to compare
+        ({"latest_release_date": None}, None, ("check", "nessuna uscita su Deezer")),
+        ({"latest_release_date": date(2024, 12, 1)}, None, ("check", "niente di nuovo da più di due anni")),
+        ({"latest_release_date": date(2025, 1, 1)}, None, ("active", None)),
+    ],
+)
+def test_classification_rules(fields, follow_state, expected):
+    c = ImportCandidate(deezer_id=1, ambient=False, album_overlap=1, latest_release_date=date(2026, 10, 1))
+    c.albums = ["Primo"]
+    for key, value in fields.items():
+        setattr(c, key, value)
+    assert spotify_import.classify(c, follow_state, TODAY) == expected
+
+
+def test_wikidata_answers_are_read_as_years(monkeypatch):
+    rows = [
+        {"dz": {"value": "1"}, "end": {"value": "2010-01-01T00:00:00Z"}, "start": {"value": "2018-01-01T00:00:00Z"}},
+        {"dz": {"value": "2"}, "end": {"value": "2021-06-01T00:00:00Z"}},
+        {"dz": {"value": "2"}, "end": {"value": "2019-06-01T00:00:00Z"}},
+        {"dz": {"value": "3"}, "dissolved": {"value": "http://www.wikidata.org/.well-known/genid/abc"}},
+        {"dz": {"value": "4"}, "death": {"value": "2024-03-02T00:00:00Z"}},
+    ]
+    sent = []
+
+    class Web:
+        def post(self, url, data=None, headers=None, timeout=None):
+            sent.append(data["query"])
+            return FakeResponse({"results": {"bindings": rows}})
+
+    monkeypatch.setattr(spotify_import, "_http", Web())
+    flags = spotify_import.wikidata_flags([4, 1, 2, 3, 2])
+    assert flags[1]["paused"] is None  # came back after the break
+    assert flags[2]["paused"] == 2021
+    assert flags[3]["dissolved"] is None  # "unknown value"
+    assert flags[4]["death"] == 2024
+    assert len(sent) == 1 and '"1" "2" "3" "4"' in sent[0]
+    assert spotify_import.wikidata_flags([]) == {} and len(sent) == 1
+
+
+def test_without_wikidata_the_import_still_finishes(client, db, alice, payload, web):
+    web.wikidata_down = True
+    imp_id = _upload(client, payload).json()["id"]
+    drain(db)
+    assert db.get(SpotifyImport, imp_id).status == "ready"
+    assert rows_by_name(db, imp_id)["Vecchio Amore"].section == "check"
+
+
+def test_a_restart_resumes_without_looking_up_again(client, db, alice, payload, web):
+    imp_id = _upload(client, payload).json()["id"]
+    for _ in range(4):  # claim and three artists
+        spotify_import.process_next(db, today=TODAY)
+    db.close()
+    fresh = SessionLocal()
+    try:
+        drain(fresh)
+    finally:
+        fresh.close()
+    assert all(web.searched(name) == 1 for name in ("Zen Sounds", "Marco Castello", "One Hit"))
+    assert db.get(SpotifyImport, imp_id).status == "ready"
+
+
+def test_deezer_quota_errors_are_retried(client, db, alice, payload, web):
+    web.quota_errors = 2
+    imp_id = _upload(client, payload).json()["id"]
+    drain(db)
+    assert db.get(SpotifyImport, imp_id).status == "ready"
+    assert web.searched("Zen Sounds") == 3
+
+
+def test_deezer_down_fails_the_import_and_retry_resumes(client, db, alice, payload, web):
+    imp_id = _upload(client, payload).json()["id"]
+    for _ in range(3):  # claim and two artists
+        spotify_import.process_next(db, today=TODAY)
+    web.down = True
+    for attempt in range(1, runner.IMPORT_MAX_FAILURES + 1):
+        assert runner.run_imports() == runner.IMPORT_RETRY_SECONDS
+        db.expire_all()
+        assert db.get(SpotifyImport, imp_id).status == ("failed" if attempt == runner.IMPORT_MAX_FAILURES else "running")
+    imp = db.get(SpotifyImport, imp_id)
+    assert (imp.error, imp.progress) == ("deezer", 2)
+    page_html = client.get(f"/artists/import/{imp_id}").text
+    assert "Ho controllato 2 artisti su 6" in page_html and f"/artists/import/{imp_id}/retry" in page_html
+
+    web.down = False
+    resp = client.post(f"/artists/import/{imp_id}/retry", follow_redirects=False)
+    assert resp.headers["location"] == f"/artists/import/{imp_id}"
+    assert runner.run_imports() == runner.IMPORT_POLL_SECONDS
+    db.expire_all()
+    assert db.get(SpotifyImport, imp_id).status == "ready"
+    assert web.searched("Zen Sounds") == 1 and web.searched("Marco Castello") == 1
+
+
+def test_a_failing_step_does_not_block_the_queue(client, db, alice, payload, web, monkeypatch):
+    first = _upload(client, payload).json()["id"]
+    second = spotify_import.create_import(db, make_user(db, username="bob"), spotify_import.ImportIn(**payload)).id
+    db.commit()
+    monkeypatch.setattr(spotify_import, "classify", lambda *a: 1 / 0)
+    for _ in range(runner.IMPORT_MAX_FAILURES):
+        runner.run_imports()
+    db.expire_all()
+    assert (db.get(SpotifyImport, first).status, db.get(SpotifyImport, first).error) == ("failed", "error")
+    runner.run_imports()
+    db.expire_all()
+    assert db.get(SpotifyImport, second).status == "running"  # its turn has come
+
+
+def test_retry_is_for_the_owner_and_failed_imports_only(client, db, alice, payload, web):
+    imp_id = _upload(client, payload).json()["id"]
+    client.post(f"/artists/import/{imp_id}/retry")
+    assert db.get(SpotifyImport, imp_id).status == "queued"
+
+    db.get(SpotifyImport, imp_id).status = "failed"
+    db.commit()
+    client.post("/logout")
+    make_user(db, username="bob", password="testpass123")
+    login(client, "bob", "testpass123")
+    client.post(f"/artists/import/{imp_id}/retry")
+    db.expire_all()
+    assert db.get(SpotifyImport, imp_id).status == "failed"
+
+
+def test_an_import_deleted_during_its_lookup_is_dropped(client, db, alice, payload, web, monkeypatch):
+    _upload(client, payload)
+    spotify_import.process_next(db, today=TODAY)
+    real = spotify_import.lookup_deezer
+
+    def delete_meanwhile(name, albums):
+        other = SessionLocal()
+        spotify_import.delete_user_imports(other, alice.id)  # account deletion, say
+        other.commit()
+        other.close()
+        return real(name, albums)
+
+    monkeypatch.setattr(spotify_import, "lookup_deezer", delete_meanwhile)
+    assert spotify_import.process_next(db, today=TODAY) is None
+    assert spotify_import.process_next(db, today=TODAY) is None
+    assert db.query(ImportCandidate).count() == 0
+
+
+def test_an_upload_racing_the_claim_is_refused(client, db, alice, payload):
+    imp_id = _upload(client, payload).json()["id"]
+    flipped = []
+
+    # The import thread claims the import between the upload's read and its deletes.
+    @event.listens_for(SessionLocal, "do_orm_execute")
+    def claim(state):
+        if state.is_delete and not flipped:
+            flipped.append(1)
+            state.session.execute(text("UPDATE spotify_imports SET status = 'running'"))
+
+    try:
+        assert _upload(client, payload).status_code == 409
+    finally:
+        event.remove(SessionLocal, "do_orm_execute", claim)
+    db.expire_all()
+    assert [i.id for i in db.query(SpotifyImport)] == [imp_id]
+    assert db.query(ImportCandidate).count() == len(CONTRACT["artists"])
+
+
+def test_nightly_purge(client, db, alice, payload):
+    data = spotify_import.ImportIn(**payload)
+    now = datetime(2026, 12, 19, 4, 30)
+    ages = {"done": 0, "ready": 2, "failed": 8, "running": 9}
+    for status, days in ages.items():
+        user = make_user(db, username=f"u-{status}")
+        imp = spotify_import.create_import(db, user, data)
+        imp.status, imp.created_at = status, now - timedelta(days=days)
+    db.commit()
+    assert spotify_import.purge_expired(db, now=now) == 3
+    db.commit()
+    assert [i.status for i in db.query(SpotifyImport)] == ["ready"]
+    assert db.query(ImportCandidate).count() == len(CONTRACT["artists"])
+
+
+def test_import_thread_survives_an_error(monkeypatch):
+    stop, calls = threading.Event(), []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("database is locked")
+        stop.set()
+        return 0
+
+    monkeypatch.setattr(runner, "run_imports", flaky)
+    monkeypatch.setattr(runner, "IMPORT_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(runner, "IMPORT_RETRY_SECONDS", 0.01)
+    runner._import_loop(stop)
+    assert len(calls) == 2
+
+
+def test_deezer_calls_are_spaced_and_retried(monkeypatch):
+    pauses, answers = [], [FakeResponse({}, 503), requests.Timeout(), FakeResponse({"data": [1]})]
+
+    class Web:
+        def get(self, url, params=None, timeout=None):
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+    monkeypatch.setattr(spotify_import, "_http", Web())
+    monkeypatch.setattr(spotify_import, "_pause", pauses.append)
+    assert spotify_import._deezer_get("search/artist", {"q": "x"}) == {"data": [1]}
+    assert [p for p in pauses if p >= 1] == [2, 4]
+
+    answers[:] = [requests.ConnectionError()] * spotify_import.DEEZER_TRIES
+    with pytest.raises(spotify_import._DeezerDown):
+        spotify_import._deezer_get("search/artist", {"q": "x"})

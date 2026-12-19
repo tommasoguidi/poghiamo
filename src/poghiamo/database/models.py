@@ -344,6 +344,10 @@ class SpotifyImport(Base):
     done (confirmed or discarded, about to be deleted)."""
 
     __tablename__ = "spotify_imports"
+    # Ids never reused, here and in import_candidates: the import thread may
+    # still hold a row the web has just deleted, and its write must then miss
+    # rather than land on a newer import that took the same id.
+    __table_args__ = {"sqlite_autoincrement": True}
 
     id = Column(Integer, primary_key=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
@@ -371,7 +375,10 @@ class ImportCandidate(Base):
     """One artist of an import: what the browser sent, then what the lookup found."""
 
     __tablename__ = "import_candidates"
-    __table_args__ = (UniqueConstraint("import_id", "position", name="uq_candidate_position"),)
+    __table_args__ = (
+        UniqueConstraint("import_id", "position", name="uq_candidate_position"),
+        {"sqlite_autoincrement": True},
+    )
 
     id = Column(Integer, primary_key=True)
     import_id = Column(Integer, ForeignKey("spotify_imports.id"), nullable=False, index=True)

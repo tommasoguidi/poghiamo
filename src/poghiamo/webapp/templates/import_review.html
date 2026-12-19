@@ -25,9 +25,14 @@
     </div>
     {% elif imp.status == "failed" %}
     <div class="bg-card rounded-2xl border border-zinc-800 p-6 space-y-3 text-sm">
-        <h2 class="text-lg font-semibold text-cream">Il controllo non è riuscito</h2>
-        <p class="text-zinc-300">Non sono riuscito a cercare i tuoi artisti: riprova tra un po'.</p>
-        <a href="/artists/import" class="inline-block text-primary font-medium">Carica di nuovo il file</a>
+        <h2 class="text-lg font-semibold text-cream">Il controllo si è interrotto</h2>
+        <p class="text-zinc-300">
+            Ho controllato {{ imp.progress }} artisti su {{ total }}, poi non sono più riuscito a cercarli.
+            Riprova tra un po': riparto da dove mi ero fermato.
+        </p>
+        <form method="post" action="/artists/import/{{ imp.id }}/retry">
+            <button type="submit" class="w-full bg-primary hover:bg-rose-600 text-white font-semibold py-3 px-5 rounded-xl active:scale-95 transition-all text-center">Riprova</button>
+        </form>
     </div>
     {% else %}
     <div class="bg-card rounded-2xl border border-zinc-800 p-6 text-sm text-zinc-300">
