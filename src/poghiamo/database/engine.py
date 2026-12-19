@@ -154,6 +154,15 @@ def _run_migrations():
                     )
                 )
 
+    # Migration 10 (short tours of new features): none seen yet, except the
+    # Spotify import by those who have already used it.
+    if "users" in inspector.get_table_names():
+        columns = [c["name"] for c in inspector.get_columns("users")]
+        if "news_seen" not in columns:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE users ADD COLUMN news_seen INTEGER NOT NULL DEFAULT 0"))
+                conn.execute(text("UPDATE users SET news_seen = 1 WHERE spotify_imported_at IS NOT NULL"))
+
 
 def seed_admin():
     """Bootstrap the admin account from ADMIN_USERNAME / ADMIN_PASSWORD.

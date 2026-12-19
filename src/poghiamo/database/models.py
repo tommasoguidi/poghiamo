@@ -33,6 +33,9 @@ class User(Base):
     last_seen_events_at = Column(DateTime, nullable=True)
     # When the guided tour was finished or skipped; NULL starts it at login.
     tour_done_at = Column(DateTime, nullable=True)
+    # How many of the features added after the tour was written (app.NEWS) the
+    # user has been shown, by the full tour or by the short one for each.
+    news_seen = Column(Integer, default=0, server_default="0", nullable=False)
     # Copied into the session at login; bumping it (password change or reset,
     # "Esci ovunque") invalidates every session issued before.
     session_version = Column(Integer, default=0, server_default="0", nullable=False)

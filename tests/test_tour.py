@@ -1,5 +1,8 @@
 """Guided tour: starts at login until finished or skipped, replayable from settings."""
 
+import re
+from datetime import datetime
+
 from sqlalchemy import inspect, text
 
 from conftest import login, make_invite, make_user, signup
@@ -48,8 +51,68 @@ def test_pages_carry_the_tour_and_settings_can_replay_it(client, db):
     login(client, "alice", "testpass123")
     page = client.get("/settings").text
     assert 'href="/settings?tour=1"' in page  # Rivedi
-    assert 'fetch("/tour/done"' in page
-    assert '"/calendario?tour=4"' in page  # last step, with the install hint
+    assert 'done: "/tour/done"' in page
+    # Zones, artists, the Spotify button, concerti, and the calendar with the install hint.
+    steps = re.findall(r'next: (?:"([^"]+)"|null)', page.split("var TOUR = {")[1].split("var NEWS = {")[0])
+    assert steps == ["/artists?tour=2", "/artists?tour=3", "/?tour=4", "/calendario?tour=5", ""]
+    assert 'target: "#spotify-open", title: "Oppure parti da Spotify"' in page
+    # The step's target is on the Artisti page.
+    assert 'id="spotify-open"' in client.get("/artists").text
+
+
+def _news_pending(client, path="/calendario"):
+    page = client.get(path).text
+    return re.search(r"var NEWS_PENDING = (true|false);", page).group(1) == "true"
+
+
+def test_accounts_that_took_the_tour_get_the_news_once(client, db):
+    user = make_user(db)
+    user.tour_done_at = datetime(2026, 11, 1)
+    db.commit()
+    login(client, "alice", "testpass123")
+    assert _news_pending(client) and _news_pending(client, "/artists")
+    page = client.get("/calendario").text
+    assert 'title: "Novità: i tuoi artisti da Spotify"' in page and 'done: "/news/done"' in page
+
+    assert client.post("/news/done").status_code == 204
+    db.expire_all()
+    assert db.get(User, user.id).news_seen == 1
+    assert not _news_pending(client)
+
+
+def test_new_accounts_see_the_news_in_the_full_tour_only(client, db):
+    make_user(db)
+    login(client, "alice", "testpass123")
+    assert not _news_pending(client)  # the full tour comes first
+    client.post("/tour/done")
+    assert not _news_pending(client)  # and it already showed the Spotify button
+    db.expire_all()
+    assert db.query(User).one().news_seen == 1
+
+
+def test_marking_the_news_seen_needs_a_login(client):
+    resp = client.post("/news/done", follow_redirects=False)
+    assert resp.headers["location"] == "/login"
+    assert "NEWS_PENDING" not in client.get("/login").text  # no tours without a user
+
+
+def test_migration_spares_the_news_to_who_already_imported(db):
+    from poghiamo.database.engine import _run_migrations, engine
+
+    for name, imported in (("used", datetime(2026, 12, 19, 16, 1)), ("not_yet", None)):
+        user = User(username=name, hashed_password="x", tour_done_at=datetime(2026, 11, 1))
+        user.spotify_imported_at = imported
+        db.add(user)
+    db.commit()
+    with engine.begin() as conn:
+        conn.execute(text("ALTER TABLE users DROP COLUMN news_seen"))
+
+    _run_migrations()
+    _run_migrations()  # idempotent
+
+    with engine.begin() as conn:
+        rows = dict(conn.execute(text("SELECT username, news_seen FROM users")).all())
+    assert rows == {"used": 1, "not_yet": 0}
 
 
 def test_migration_marks_set_up_accounts_as_done():

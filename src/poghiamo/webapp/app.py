@@ -171,6 +171,20 @@ async def handle_redirect_to_login(request: Request, exc: RedirectToLogin):
     return RedirectResponse("/login", status_code=303)
 
 
+# Features added after the guided tour was written, oldest first. The full tour
+# shows them all; whoever took it before a feature came gets a short tour of
+# what is new to them, once (NEWS in _tour.html).
+NEWS = ("spotify",)
+
+
+def _pending_news(user) -> bool:
+    """A short tour is due. Until the full tour is done, that one comes first."""
+    return user.tour_done_at is not None and user.news_seen < len(NEWS)
+
+
+templates.env.globals["pending_news"] = _pending_news
+
+
 def _landing_url(user) -> str:
     """Where a just-logged-in user lands: the guided tour until they have
     finished or skipped it once, otherwise the Calendario home."""
@@ -285,10 +299,19 @@ def signup(
 @app.post("/tour/done")
 def tour_done(db: Session = Depends(get_db), user: User = Depends(require_user)):
     """The tour was finished or skipped: stop starting it at login. Replaying it
-    from Impostazioni keeps the first date."""
+    from Impostazioni keeps the first date. The tour covers every new feature."""
     if user.tour_done_at is None:
         user.tour_done_at = feed.now_utc_naive()
-        db.commit()
+    user.news_seen = len(NEWS)
+    db.commit()
+    return Response(status_code=204)
+
+
+@app.post("/news/done")
+def news_done(db: Session = Depends(get_db), user: User = Depends(require_user)):
+    """The short tour of the new features was finished or skipped."""
+    user.news_seen = len(NEWS)
+    db.commit()
     return Response(status_code=204)
 
 

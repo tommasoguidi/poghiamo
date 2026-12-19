@@ -1,6 +1,8 @@
 {# Guided tour, started at login until the user finishes or skips it once
    (users.tour_done_at, set by POST /tour/done) and replayable from Impostazioni.
-   ?tour=N seeds the step, sessionStorage carries it across pages. Each step
+   ?tour=N seeds the step, sessionStorage carries it across pages. A short tour
+   of the features added since (NEWS, users.news_seen, POST /news/done) is
+   offered once to those who took the full tour before them. Each step
    lives on one page: a pulsing ring marks its element and a fixed bubble
    carries the copy, step counter, Salta and Avanti. Nothing is overlaid, so
    the page stays fully usable while the tour is on. #}
@@ -40,6 +42,9 @@
 
 <script>
 (function () {
+  var NEWS_PENDING = {{ pending_news(user) | tojson }};  {# included only with a user, see base.html #}
+  var SPOTIFY_BODY = "Tocca il logo di Spotify: ti spiega come chiedere a Spotify i tuoi dati di ascolto e caricarli qui. Ti propongo gli artisti che ascolti di più, e scegli tu chi seguire.";
+
   // How to add the site to the home screen, for phones that aren't already
   // running it as an installed app. Desktop gets no hint.
   function installHint() {
@@ -55,79 +60,116 @@
     return "";
   }
 
-  function initTour() {
-    var STEPS = [
+  // The full tour: started at login for new accounts, replayable from Impostazioni.
+  var TOUR = {
+    key: "poghiamo_tour", param: "tour", done: "/tour/done", home: "/calendario",
+    steps: [
         { path: "/settings", target: "#tour-zones", title: "Scegli le tue zone",
           body: "Imposta le regioni o province dove vuoi vedere i concerti. Cerca una zona qui sotto e toccala per aggiungerla.",
           next: "/artists?tour=2" },
         { path: "/artists", target: "#tour-add", title: "Aggiungi gli artisti che ami",
           body: "Scrivi qui il nome di un artista e toccalo tra i risultati «Da aggiungere» per seguirlo: in pochi secondi i suoi concerti appariranno nei Concerti.",
-          next: "/?tour=3" },
+          next: "/artists?tour=3" },
+        { path: "/artists", target: "#spotify-open", title: "Oppure parti da Spotify",
+          body: SPOTIFY_BODY,
+          next: "/?tour=4" },
         { path: "/", target: "#tour-create", title: "Salva e crea",
           body: "Nei Concerti tocca la ★ su un evento per salvarlo nel Calendario. Con «+ Crea evento» ne aggiungi uno a mano.",
-          next: "/calendario?tour=4" },
+          next: "/calendario?tour=5" },
         { path: "/calendario", target: null, title: "Il tuo calendario",
           body: "Qui ritrovi i concerti che hai salvato, mese per mese." + installHint(),
           next: null },
-    ];
+    ],
+  };
 
-    // The URL ?tour=N seeds the step; sessionStorage then keeps the tour alive
-    // across navigations that drop the query (adding an artist comes back as
-    // /artists?added=N).
-    var KEY = "poghiamo_tour";
+  // What came after the full tour was written, for those who took it before:
+  // offered once on whatever page they open (users.news_seen). A step with no
+  // path shows anywhere.
+  var NEWS = {
+    key: "poghiamo_news", param: "news", done: "/news/done", home: null,
+    steps: [
+        { path: null, target: null, title: "Novità: i tuoi artisti da Spotify",
+          body: "Ora puoi scegliere chi seguire partendo da quello che ascolti su Spotify. Ti mostro dove.",
+          next: "/artists?news=2", nextLabel: "Mostrami" },
+        { path: "/artists", target: "#spotify-open", title: "Il pulsante Spotify",
+          body: SPOTIFY_BODY,
+          next: null },
+    ],
+  };
+
+  // Runs one tour on this page. The URL (?tour=N, ?news=N) seeds the step;
+  // sessionStorage then keeps the tour alive across navigations that drop the
+  // query (adding an artist comes back as /artists?added=N). Returns whether
+  // the tour is under way, here or on another page.
+  function run(tour, startAt) {
     var params = new URLSearchParams(location.search);
-    var urlN = parseInt(params.get("tour"), 10);
-    if (params.has("tour")) {
+    var urlN = parseInt(params.get(tour.param), 10);
+    if (params.has(tour.param)) {
       // Drop it from the address, so a reload or Back after the tour ends
       // doesn't start it again.
-      params.delete("tour");
+      params.delete(tour.param);
       var rest = params.toString();
       history.replaceState(null, "", location.pathname + (rest ? "?" + rest : "") + location.hash);
     }
-    var n = urlN || parseInt(sessionStorage.getItem(KEY), 10);
-    if (!n || n < 1 || n > STEPS.length) return;
-    sessionStorage.setItem(KEY, n);
-
-    var step = STEPS[n - 1];
-    if (location.pathname !== step.path) return;  // tour active, but not this step's page
-
-    var target = step.target && document.querySelector(step.target);
-    if (target) {
-        target.classList.add("tour-target");
-        target.scrollIntoView({ block: "center", behavior: "smooth" });
-    }
+    var n = urlN || parseInt(sessionStorage.getItem(tour.key), 10) || startAt;
+    if (!n || n < 1 || n > tour.steps.length) return false;
+    // A step for any page gives way to the next one on the page it is about.
+    if (!tour.steps[n - 1].path && n < tour.steps.length && tour.steps[n].path === location.pathname) n += 1;
+    sessionStorage.setItem(tour.key, n);
+    var path = tour.steps[n - 1].path;
+    if (path && location.pathname !== path) return true;  // under way, but not this step's page
 
     var bubble = document.getElementById("tour-bubble");
-    document.getElementById("tour-title").textContent = step.title;
-    document.getElementById("tour-body").textContent = step.body;
-    document.getElementById("tour-count").textContent = n + "/" + STEPS.length;
     var nextBtn = document.getElementById("tour-next");
-    nextBtn.textContent = step.next ? "Avanti" : "Fine";
-    bubble.classList.remove("hidden");
-    if (target && target.getBoundingClientRect().top > window.innerHeight / 2) {
-        bubble.style.top = "calc(env(safe-area-inset-top) + 1rem)";
-        bubble.style.bottom = "auto";
+    var step, target;
+
+    function show(i) {
+      if (target) target.classList.remove("tour-target");
+      n = i;
+      step = tour.steps[n - 1];
+      target = step.target && document.querySelector(step.target);
+      if (target) {
+        target.classList.add("tour-target");
+        target.scrollIntoView({ block: "center", behavior: "smooth" });
+      }
+      document.getElementById("tour-title").textContent = step.title;
+      document.getElementById("tour-body").textContent = step.body;
+      document.getElementById("tour-count").textContent = n + "/" + tour.steps.length;
+      nextBtn.textContent = step.nextLabel || (step.next ? "Avanti" : "Fine");
+      bubble.classList.remove("hidden");
+      // Out of the way of the element it points at.
+      var low = target && target.getBoundingClientRect().top > window.innerHeight / 2;
+      bubble.style.top = low ? "calc(env(safe-area-inset-top) + 1rem)" : "";
+      bubble.style.bottom = low ? "auto" : "";
     }
 
     // Finishing and skipping both count as done. Wait for the server before
     // leaving the page (keepalive covers a slow answer); offline, the tour
-    // simply starts again at the next login.
+    // simply starts again later.
     function finish() {
-        sessionStorage.removeItem(KEY);
-        bubble.classList.add("hidden");
-        if (target) target.classList.remove("tour-target");
-        fetch("/tour/done", { method: "POST", keepalive: true })
-            .catch(function () {})
-            .then(function () {
-                if (location.pathname !== "/calendario") location.href = "/calendario";
-            });
+      sessionStorage.removeItem(tour.key);
+      bubble.classList.add("hidden");
+      if (target) target.classList.remove("tour-target");
+      fetch(tour.done, { method: "POST", keepalive: true })
+          .catch(function () {})
+          .then(function () {
+            if (tour.home && location.pathname !== tour.home) location.href = tour.home;
+          });
     }
     nextBtn.addEventListener("click", function () {
-        if (!step.next) { finish(); return; }
-        sessionStorage.setItem(KEY, n + 1);
-        location.href = step.next;
+      if (!step.next) { finish(); return; }
+      sessionStorage.setItem(tour.key, n + 1);
+      // The next step on this same page needs no reload.
+      if (new URL(step.next, location.href).pathname === location.pathname) { show(n + 1); return; }
+      location.href = step.next;
     });
     document.getElementById("tour-skip").addEventListener("click", finish);
+    show(n);
+    return true;
+  }
+
+  function initTour() {
+    if (!run(TOUR, 0) && NEWS_PENDING) run(NEWS, 1);
   }
 
   // The tour partial is included before the page content in base.html, so its
