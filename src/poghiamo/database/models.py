@@ -332,3 +332,81 @@ class SavedEvent(Base):
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     event_id = Column(Integer, ForeignKey("events.id"), nullable=False, index=True)
     created_at = Column(DateTime, default=func.now())
+
+
+class SpotifyImport(Base):
+    """A Spotify data export a user uploaded, as the per-artist aggregates the
+    browser computed (static/js/spotify_import.js): never the export itself.
+    Deleted at confirmation, or 7 days after it is ready.
+
+    status: queued (waiting for the scheduler), running (artists being looked
+    up on Deezer and Wikidata), ready (the user picks whom to follow), failed,
+    done (confirmed or discarded, about to be deleted)."""
+
+    __tablename__ = "spotify_imports"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    status = Column(String, default="queued", nullable=False)
+    format = Column(String, nullable=False)  # extended | account
+    period_from = Column(String, nullable=False)  # month of the first stream, "2018-05"
+    period_to = Column(String, nullable=False)
+    streams = Column(Integer, nullable=False)
+    artists_total = Column(Integer, nullable=False)  # all artists in the export, not only those sent
+    created_at = Column(DateTime, nullable=False)
+    started_at = Column(DateTime, nullable=True)
+    finished_at = Column(DateTime, nullable=True)
+    error = Column(String, nullable=True)
+    progress = Column(Integer, default=0, nullable=False)  # candidates looked up so far
+
+    candidates = relationship(
+        "ImportCandidate",
+        back_populates="spotify_import",
+        cascade="all, delete-orphan",
+        order_by="ImportCandidate.position",
+    )
+
+
+class ImportCandidate(Base):
+    """One artist of an import: what the browser sent, then what the lookup found."""
+
+    __tablename__ = "import_candidates"
+    __table_args__ = (UniqueConstraint("import_id", "position", name="uq_candidate_position"),)
+
+    id = Column(Integer, primary_key=True)
+    import_id = Column(Integer, ForeignKey("spotify_imports.id"), nullable=False, index=True)
+    position = Column(Integer, nullable=False)  # rank by score, 0 first
+    name = Column(String, nullable=False)
+    name_normalized = Column(String, nullable=False)
+    # Share of the export's whole interest mass (all candidates of an import sum
+    # to about 0.95), so the page can tell the 80% line.
+    score = Column(Float, nullable=False)
+    label = Column(String, nullable=False)  # ora | storico
+    hours = Column(Float, nullable=False)
+    hours_12m = Column(Float, nullable=False)
+    _albums = Column("albums", String, nullable=True)
+    ambient = Column(Boolean, default=False, nullable=False)
+    last_year = Column(Integer, nullable=False)
+    # Filled by the lookup.
+    resolved = Column(Boolean, default=False, nullable=False)
+    deezer_id = Column(Integer, nullable=True)
+    deezer_name = Column(String, nullable=True)
+    image_url = Column(String, nullable=True)
+    album_overlap = Column(Integer, nullable=True)
+    latest_release_date = Column(Date, nullable=True)
+    latest_release_title = Column(String, nullable=True)
+    wd_dissolved = Column(Integer, nullable=True)  # years, from Wikidata
+    wd_death = Column(Integer, nullable=True)
+    wd_paused_since = Column(Integer, nullable=True)
+    section = Column(String, nullable=True)  # active | check | inactive | not_found | removed | followed
+    reason = Column(String, nullable=True)
+
+    spotify_import = relationship("SpotifyImport", back_populates="candidates")
+
+    @property
+    def albums(self) -> list[str]:
+        return json.loads(self._albums) if self._albums else []
+
+    @albums.setter
+    def albums(self, value: list[str]):
+        self._albums = json.dumps(value, ensure_ascii=False) if value else None

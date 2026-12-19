@@ -31,6 +31,7 @@ from poghiamo.database.models import (
     PushSubscription,
     PasswordResetToken,
     SavedEvent,
+    SpotifyImport,
     User,
 )
 from poghiamo import geo
@@ -42,6 +43,7 @@ from poghiamo.services import (
     notify,
     password_reset,
     pipeline,
+    spotify_import,
 )
 from poghiamo.services.follows import follow_artist
 from poghiamo.services.source_health import ago_it, source_health
@@ -107,18 +109,29 @@ templates = Jinja2Templates(directory=str(_WEBAPP_DIR / "templates"))
 _tailwind_css = _WEBAPP_DIR / "static" / "tailwind.css"
 
 
-def asset_version(path: Path) -> str:
+def asset_version(*paths: Path) -> str:
     """Short content hash for cache-busting a static file's URL. The CSS is
     served without Cache-Control, so browsers may reuse a stale copy for hours
-    after a deploy that adds new classes; a new ?v= makes them fetch it."""
-    if not path.exists():
+    after a deploy that adds new classes; a new ?v= makes them fetch it. Files
+    that load each other get one hash over all of them."""
+    if not all(p.exists() for p in paths):
         return "dev"
-    return hashlib.sha256(path.read_bytes()).hexdigest()[:12]
+    digest = hashlib.sha256()
+    for p in paths:
+        digest.update(p.read_bytes())
+    return digest.hexdigest()[:12]
 
+
+# The import worker loads the module with its own ?v=, so both share one hash.
+_IMPORT_JS = [
+    _WEBAPP_DIR / "static" / "js" / "spotify_import_worker.js",
+    _WEBAPP_DIR / "static" / "js" / "spotify_import.js",
+]
 
 templates.env.globals.update(
     tailwind_dev=not _tailwind_css.exists(),
     css_version=asset_version(_tailwind_css),
+    import_js_version=asset_version(*_IMPORT_JS),
     webapp_url=WEBAPP_URL,
 )
 
@@ -694,6 +707,77 @@ def unfollow_artist(
     return RedirectResponse("/artists", status_code=303)
 
 
+# --- Import from a Spotify data export (services.spotify_import) ---
+# Declared before /artists/{artist_id}, which would otherwise take "import".
+
+
+def _period_it(month: str) -> str:
+    year, number = month.split("-")
+    return f"{_IT_MONTHS[int(number) - 1]} {year}"
+
+
+templates.env.filters["period_it"] = _period_it
+
+
+def _own_import(db, user, import_id: int) -> SpotifyImport | None:
+    imp = db.get(SpotifyImport, import_id)
+    if imp is None or imp.user_id != user.id or imp.status == "done":
+        return None
+    return imp
+
+
+@app.get("/artists/import", response_class=HTMLResponse)
+def import_upload_page(
+    request: Request, db: Session = Depends(get_db), user: User = Depends(require_user)
+):
+    return templates.TemplateResponse(
+        request=request,
+        name="import_upload.html",
+        context={"user": user, "current": spotify_import.current_import(db, user)},
+    )
+
+
+@app.post("/api/import")
+def api_import_create(
+    body: spotify_import.ImportIn, db: Session = Depends(get_db), user: User = Depends(require_user)
+):
+    try:
+        imp = spotify_import.create_import(db, user, body)
+    except spotify_import.ImportRunning:
+        return JSONResponse({"error": "running"}, status_code=409)
+    db.commit()
+    return JSONResponse({"id": imp.id, "url": f"/artists/import/{imp.id}"})
+
+
+@app.get("/api/import/{import_id}/status")
+def api_import_status(
+    import_id: int, db: Session = Depends(get_db), user: User = Depends(require_user)
+):
+    imp = _own_import(db, user, import_id)
+    if imp is None:
+        return JSONResponse({"error": "not_found"}, status_code=404)
+    return JSONResponse(
+        {"status": imp.status, "progress": imp.progress, "total": spotify_import.candidate_count(db, imp)}
+    )
+
+
+@app.get("/artists/import/{import_id}", response_class=HTMLResponse)
+def import_page(
+    import_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user),
+):
+    imp = _own_import(db, user, import_id)
+    if imp is None:
+        return RedirectResponse("/artists/import", status_code=303)
+    return templates.TemplateResponse(
+        request=request,
+        name="import_review.html",
+        context={"user": user, "imp": imp, "total": spotify_import.candidate_count(db, imp)},
+    )
+
+
 @app.get("/artists/{artist_id}", response_class=HTMLResponse)
 def artist_detail(
     artist_id: int,
@@ -1136,6 +1220,7 @@ def _purge_user(db, target: User) -> None:
         {"created_by": None}
     )
     db.query(Follow).filter(Follow.user_id == target.id).delete()
+    spotify_import.delete_user_imports(db, target.id)
     # Custom events they created remain visible to co-followers, just orphaned.
     db.query(Event).filter(Event.added_by_user_id == target.id).update(
         {"added_by_user_id": None}

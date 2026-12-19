@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -91,6 +91,16 @@ describe("zip", () => {
     await assert.rejects(readZip(encrypted)[0].read(), rejectsWith("encrypted"));
   });
 
+  test("a browser that cannot inflate says so, it does not report an empty export", async () => {
+    const saved = globalThis.DecompressionStream;
+    delete globalThis.DecompressionStream;
+    try {
+      await assert.rejects(analyseExport([zip("account.zip")]), rejectsWith("unsupported"));
+    } finally {
+      globalThis.DecompressionStream = saved;
+    }
+  });
+
   test("a damaged entry is an error, not a skipped file", async () => {
     const bytes = new Uint8Array(readFileSync(join(dir, "extended.zip")));
     // The first entry is the folder; the second holds the deflated 2021 history.
@@ -159,6 +169,15 @@ describe("the two formats", () => {
 });
 
 describe("the payload", () => {
+  // tests/test_spotify_import.py posts this same file to the server.
+  // UPDATE_CONTRACT=1 npm run test:js rewrites it after a deliberate change.
+  test("is the contract file the server tests use", async () => {
+    const { payload } = await analyseExport([zip("extended.zip")]);
+    const path = join(here, "../fixtures/spotify_payload.json");
+    if (process.env.UPDATE_CONTRACT) writeFileSync(path, JSON.stringify(payload, null, 2) + "\n");
+    assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), payload);
+  });
+
   test("carries only aggregates: no timestamps, addresses, devices or track titles", async () => {
     const { payload } = await analyseExport([zip("extended.zip")]);
     assert.deepEqual(Object.keys(payload).sort(), [

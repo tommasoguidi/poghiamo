@@ -96,6 +96,10 @@ async function readEntry(bytes, view, entry) {
   if (data.length !== entry.compressedSize) throw new ExportError("corrupt", "truncated zip entry");
   if (entry.method === 0) return data;
   if (entry.method !== 8) throw new ExportError("method", `unsupported zip method ${entry.method}`);
+  // Safari before 16.4, for one: the user can still pick the unzipped files.
+  if (typeof DecompressionStream === "undefined") {
+    throw new ExportError("unsupported", "this browser cannot inflate zip entries");
+  }
   const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
   let out;
   try {

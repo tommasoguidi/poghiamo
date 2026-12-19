@@ -1,0 +1,206 @@
+{% extends "base.html" %}
+
+{% block header %}
+{% import "_settings_ui.html" as ui %}
+{{ ui.back_header("Importa da Spotify", href="/artists") }}
+{% endblock %}
+
+{% block content %}
+{% set btn_primary = "bg-primary hover:bg-rose-600 text-white font-semibold py-3 px-5 rounded-xl active:scale-95 transition-all text-center" %}
+{% set btn_secondary = "bg-zinc-800 hover:bg-zinc-700 text-cream font-semibold py-3 px-5 rounded-xl active:scale-95 transition-all text-center" %}
+<div class="max-w-3xl mx-auto px-5 pt-5 pb-8 space-y-6">
+
+    {% if current %}
+    <div class="bg-card rounded-2xl border border-zinc-800 p-5 text-sm space-y-2">
+        {% if current.status in ("queued", "running") %}
+        <p class="text-cream">Hai un'importazione in lavorazione.</p>
+        <p class="text-zinc-400">
+            {% if current.status == "running" %}Aspetta che finisca prima di caricarne un'altra.{% else %}Se carichi un nuovo file, prende il suo posto.{% endif %}
+        </p>
+        <a href="/artists/import/{{ current.id }}" class="inline-block text-primary font-medium">Guarda a che punto è</a>
+        {% elif current.status == "ready" %}
+        <p class="text-cream">La tua importazione del {{ current.created_at | it_date }} è pronta.</p>
+        <p class="text-zinc-400">Se carichi un nuovo file, prende il suo posto.</p>
+        <a href="/artists/import/{{ current.id }}" class="inline-block text-primary font-medium">Scegli chi seguire</a>
+        {% else %}
+        <p class="text-cream">L'ultima importazione non è riuscita.</p>
+        <p class="text-zinc-400">Carica di nuovo il file per riprovare.</p>
+        {% endif %}
+    </div>
+    {% endif %}
+
+    <div class="bg-card rounded-2xl border border-zinc-800 p-6 space-y-3 text-sm text-zinc-300">
+        <h2 class="text-lg font-semibold text-cream">Come funziona</h2>
+        <p>
+            Carica i dati d'ascolto che Spotify ti fa scaricare: trovo gli artisti che ascolti di più,
+            controllo chi è ancora in attività, e scegli tu chi seguire. Non aggiungo nessuno da solo.
+        </p>
+        <h3 class="pt-2 font-semibold text-cream">1. Chiedi i tuoi dati a Spotify</h3>
+        <p>
+            Nella pagina <a href="https://www.spotify.com/account/privacy/" target="_blank" rel="noopener noreferrer" class="text-primary underline underline-offset-4">Privacy del tuo account Spotify</a>
+            chiedi di scaricare i tuoi dati. Ci sono due pacchetti che vanno bene:
+        </p>
+        <ul class="list-disc pl-5 space-y-1">
+            <li><span class="text-cream">Cronologia di streaming estesa</span>: tutti gli ascolti da quando hai l'account. È quella che funziona meglio.</li>
+            <li><span class="text-cream">Dati dell'account</span>: solo l'ultimo anno.</li>
+        </ul>
+        <p>Spotify impiega un po' a prepararli, la cronologia estesa più dell'altro. Quando sono pronti scarichi uno zip.</p>
+        <h3 class="pt-2 font-semibold text-cream">2. Scegli lo zip</h3>
+        <p>
+            Lo zip viene letto qui, su questo dispositivo. A poghiamo arrivano solo i nomi degli artisti,
+            quante ore li hai ascoltati e qualche titolo d'album: date, orari, titoli dei brani, indirizzi IP
+            e dispositivi restano qui.
+        </p>
+        <p class="text-zinc-400">Se lo zip l'hai già estratto, scegli i file .json che c'erano dentro.</p>
+    </div>
+
+    <p id="import-error" class="hidden text-sm text-red-400" role="alert"></p>
+
+    <div id="state-pick" class="flex">
+        <label for="import-files" class="flex-1 cursor-pointer {{ btn_primary }}">Scegli lo zip</label>
+        <input id="import-files" type="file" multiple class="sr-only"
+               accept=".zip,.json,application/zip,application/json">
+    </div>
+
+    <div id="state-reading" class="hidden bg-card rounded-2xl border border-zinc-800 p-6 space-y-3">
+        <p class="text-sm text-cream" id="reading-text">Leggo i file…</p>
+        <div class="h-2 rounded-full bg-zinc-800 overflow-hidden">
+            <div id="reading-bar" class="h-full bg-primary transition-all" style="width: 0%"></div>
+        </div>
+    </div>
+
+    <div id="state-summary" class="hidden space-y-4">
+        <div class="bg-card rounded-2xl border border-zinc-800 p-6 space-y-3 text-sm text-zinc-300">
+            <h2 class="text-lg font-semibold text-cream">Ecco cosa ho trovato</h2>
+            <p>
+                <span id="sum-streams" class="text-cream"></span> ascolti di <span id="sum-artists" class="text-cream"></span> artisti,
+                da <span id="sum-from"></span> a <span id="sum-to"></span>.
+            </p>
+            <p id="sum-account" class="hidden text-zinc-400">
+                Sono i dati dell'ultimo anno: con la cronologia di streaming estesa il quadro è più completo.
+            </p>
+            <p>
+                Ti propongo i <span id="sum-sent" class="text-cream"></span> che ascolti di più, a cominciare da
+                <span id="sum-top" class="text-cream"></span>. Li controllo uno per uno, poi scegli tu chi seguire.
+            </p>
+            <details class="pt-1">
+                <summary class="cursor-pointer text-primary font-medium">Vedi esattamente cosa invio</summary>
+                <pre id="sum-json" class="mt-3 max-h-80 overflow-auto rounded-xl bg-zinc-900 p-3 text-xs text-zinc-400 whitespace-pre-wrap break-words"></pre>
+            </details>
+        </div>
+        <div class="flex flex-col sm:flex-row gap-3">
+            <button type="button" id="import-send" class="flex-1 {{ btn_primary }}">Invia</button>
+            <button type="button" id="import-again" class="flex-1 {{ btn_secondary }}">Scegli altri file</button>
+        </div>
+    </div>
+</div>
+
+<script>
+(function () {
+    var WORKER = "/static/js/spotify_import_worker.js?v={{ import_js_version }}";
+    var MONTHS = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio",
+                  "agosto", "settembre", "ottobre", "novembre", "dicembre"];
+    var MESSAGES = {
+        not_zip: "Questo file non è uno zip: scegli lo zip che ti ha dato Spotify, oppure i file .json che contiene.",
+        zip64: "Questo zip è in un formato che non riesco a leggere: estrailo e scegli i file .json che contiene.",
+        method: "Questo zip è in un formato che non riesco a leggere: estrailo e scegli i file .json che contiene.",
+        encrypted: "Questo zip è protetto da password: serve quello originale di Spotify.",
+        corrupt: "Lo zip sembra danneggiato: scaricalo di nuovo da Spotify.",
+        unsupported: "Questo browser non riesce ad aprire lo zip: aggiornalo, oppure estrai lo zip e scegli i file .json che contiene.",
+        no_streams: "In questi file non trovo la cronologia degli ascolti. Serve lo zip dei dati di Spotify: la cronologia di streaming estesa, oppure i dati dell'account.",
+        unexpected: "Non sono riuscito a leggere i file: riprova.",
+        running: "Un'importazione è ancora in lavorazione: aspetta che finisca, poi riprova.",
+        login: "La sessione è scaduta: accedi di nuovo e riprova.",
+        send: "Invio non riuscito: controlla la connessione e riprova."
+    };
+    var input = document.getElementById("import-files");
+    var errorBox = document.getElementById("import-error");
+    var panels = ["pick", "reading", "summary"];
+    var payload = null;
+
+    function show(name) {
+        panels.forEach(function (p) {
+            document.getElementById("state-" + p).classList.toggle("hidden", p !== name);
+        });
+    }
+    function fail(code) {
+        errorBox.textContent = MESSAGES[code] || MESSAGES.unexpected;
+        errorBox.classList.remove("hidden");
+        show(payload ? "summary" : "pick");
+    }
+    function text(id, value) { document.getElementById(id).textContent = value; }
+    function month(value) {
+        var parts = value.split("-");
+        return MONTHS[parseInt(parts[1], 10) - 1] + " " + parts[0];
+    }
+    function number(n) { return n.toLocaleString("it-IT"); }
+
+    function summarise(p) {
+        text("sum-streams", number(p.streams));
+        text("sum-artists", number(p.artists_total));
+        text("sum-from", month(p.period_from));
+        text("sum-to", month(p.period_to));
+        text("sum-sent", number(p.artists.length));
+        var top = p.artists.slice(0, 3).map(function (a) { return a.name; });
+        text("sum-top", top.join(", "));
+        document.getElementById("sum-account").classList.toggle("hidden", p.format !== "account");
+        text("sum-json", JSON.stringify(p, null, 1));
+        show("summary");
+    }
+
+    function analyse(files) {
+        errorBox.classList.add("hidden");
+        payload = null;
+        if (!window.Worker) { fail("unsupported"); return; }
+        show("reading");
+        text("reading-text", "Leggo i file…");
+        document.getElementById("reading-bar").style.width = "0%";
+        var worker = new Worker(WORKER, { type: "module" });
+        worker.onmessage = function (event) {
+            var m = event.data;
+            if (m.type === "progress") {
+                text("reading-text", "Leggo il file " + m.file + " di " + m.files + "…");
+                document.getElementById("reading-bar").style.width = Math.round(100 * m.file / m.files) + "%";
+                return;
+            }
+            worker.terminate();
+            if (m.type === "done") { payload = m.payload; summarise(payload); }
+            else { fail(m.code); }
+        };
+        // A browser without module workers ends up here, as does a script that failed to load.
+        worker.onerror = function () { worker.terminate(); fail("unsupported"); };
+        worker.postMessage({ files: files });
+    }
+
+    input.addEventListener("change", function () {
+        if (input.files.length) analyse(Array.prototype.slice.call(input.files));
+        input.value = "";
+    });
+    document.getElementById("import-again").addEventListener("click", function () {
+        payload = null;
+        errorBox.classList.add("hidden");
+        show("pick");
+        input.click();
+    });
+    document.getElementById("import-send").addEventListener("click", function () {
+        var button = this;
+        button.disabled = true;
+        errorBox.classList.add("hidden");
+        fetch("/api/import", {
+            method: "POST", credentials: "same-origin",
+            headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload)
+        }).then(function (r) {
+            if (r.status === 409) throw new Error("running");
+            // An expired session answers with the login page, not JSON.
+            if (r.redirected || !r.ok) throw new Error(r.redirected ? "login" : "send");
+            return r.json();
+        }).then(function (data) {
+            location.assign(data.url);
+        }).catch(function (e) {
+            button.disabled = false;
+            fail(MESSAGES[e.message] ? e.message : "send");
+        });
+    });
+})();
+</script>
+{% endblock %}

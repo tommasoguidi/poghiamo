@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+
+{% block header %}
+{% import "_settings_ui.html" as ui %}
+{{ ui.back_header("Importazione da Spotify", href="/artists") }}
+{% endblock %}
+
+{% block content %}
+<div class="max-w-3xl mx-auto px-5 pt-5 pb-8 space-y-6">
+    <p class="px-1 text-sm text-zinc-400">
+        Dai tuoi ascolti da {{ imp.period_from | period_it }} a {{ imp.period_to | period_it }}.
+    </p>
+
+    {% if imp.status in ("queued", "running") %}
+    <div class="bg-card rounded-2xl border border-zinc-800 p-6 space-y-3 text-sm">
+        <h2 class="text-lg font-semibold text-cream">Sto controllando i tuoi artisti</h2>
+        <p id="import-progress" class="text-zinc-300">
+            {% if imp.status == "queued" %}In coda: tra poco comincio dai {{ total }} artisti che ascolti di più.
+            {% else %}Ho controllato {{ imp.progress }} artisti su {{ total }}.{% endif %}
+        </p>
+        <div class="h-2 rounded-full bg-zinc-800 overflow-hidden">
+            <div id="import-bar" class="h-full bg-primary transition-all" style="width: {{ (100 * imp.progress / total) | round | int if total else 0 }}%"></div>
+        </div>
+        <p class="text-zinc-400">Ci vuole qualche minuto: puoi chiudere la pagina e tornare più tardi.</p>
+    </div>
+    {% elif imp.status == "failed" %}
+    <div class="bg-card rounded-2xl border border-zinc-800 p-6 space-y-3 text-sm">
+        <h2 class="text-lg font-semibold text-cream">Il controllo non è riuscito</h2>
+        <p class="text-zinc-300">Non sono riuscito a cercare i tuoi artisti: riprova tra un po'.</p>
+        <a href="/artists/import" class="inline-block text-primary font-medium">Carica di nuovo il file</a>
+    </div>
+    {% else %}
+    <div class="bg-card rounded-2xl border border-zinc-800 p-6 text-sm text-zinc-300">
+        L'elenco dei tuoi artisti è pronto.
+    </div>
+    {% endif %}
+</div>
+
+{% if imp.status in ("queued", "running") %}
+<script>
+(function () {
+    var STATUS = {{ ("/api/import/" ~ imp.id ~ "/status") | tojson }};
+    var progress = document.getElementById("import-progress");
+    var bar = document.getElementById("import-bar");
+    function poll() {
+        fetch(STATUS, { credentials: "same-origin" })
+            .then(function (r) {
+                // Replaced by a newer upload: the reload lands on the upload page.
+                if (r.status === 404) { location.reload(); return null; }
+                if (!r.ok) throw new Error(r.status);
+                return r.json();
+            })
+            .then(function (s) {
+                if (!s) return;
+                // Finished or failed: the page shows the new state.
+                if (s.status !== "queued" && s.status !== "running") { location.reload(); return; }
+                if (s.status === "running") {
+                    progress.textContent = "Ho controllato " + s.progress + " artisti su " + s.total + ".";
+                    bar.style.width = (s.total ? Math.round(100 * s.progress / s.total) : 0) + "%";
+                }
+                setTimeout(poll, 5000);
+            })
+            .catch(function () { setTimeout(poll, 15000); });
+    }
+    setTimeout(poll, 5000);
+})();
+</script>
+{% endif %}
+{% endblock %}

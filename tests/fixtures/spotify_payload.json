@@ -1,0 +1,82 @@
+{
+  "format": "extended",
+  "period_from": "2021-05",
+  "period_to": "2026-06",
+  "streams": 354,
+  "artists_total": 7,
+  "artists": [
+    {
+      "name": "Zen Sounds",
+      "score": 0.43224,
+      "label": "ora",
+      "hours": 6.7,
+      "hours_12m": 6.7,
+      "albums": [
+        "Sleep Well"
+      ],
+      "ambient": true,
+      "last_year": 2026
+    },
+    {
+      "name": "Marco Castello",
+      "score": 0.261994,
+      "label": "ora",
+      "hours": 4,
+      "hours_12m": 4,
+      "albums": [
+        "Contenta tu"
+      ],
+      "ambient": false,
+      "last_year": 2026
+    },
+    {
+      "name": "Vecchio Amore",
+      "score": 0.102753,
+      "label": "storico",
+      "hours": 10.7,
+      "hours_12m": 0,
+      "albums": [
+        "Gli anni d'oro"
+      ],
+      "ambient": false,
+      "last_year": 2021
+    },
+    {
+      "name": "Diodato",
+      "score": 0.071852,
+      "label": "ora",
+      "hours": 1.2,
+      "hours_12m": 1.2,
+      "albums": [
+        "Che vita meravigliosa"
+      ],
+      "ambient": false,
+      "last_year": 2026
+    },
+    {
+      "name": "I Cani",
+      "score": 0.0651,
+      "label": "ora",
+      "hours": 1.1,
+      "hours_12m": 1.1,
+      "albums": [
+        "Glamour",
+        "Aurora"
+      ],
+      "ambient": false,
+      "last_year": 2026
+    },
+    {
+      "name": "One Hit",
+      "score": 0.064224,
+      "label": "ora",
+      "hours": 2,
+      "hours_12m": 2,
+      "albums": [
+        "Estate"
+      ],
+      "ambient": false,
+      "last_year": 2026
+    }
+  ]
+}
