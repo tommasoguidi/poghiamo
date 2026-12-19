@@ -13,6 +13,7 @@ __pycache__/
 *.db-wal
 *.db-shm
 backups/
+image-cache/
 
 # Frontend
 node_modules/

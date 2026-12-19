@@ -9,6 +9,7 @@ services:
       - UVICORN_HOST=0.0.0.0
       - UVICORN_RELOAD=false
       - DATABASE_URL=sqlite:////app/data/poghiamo.db
+      - IMAGE_CACHE_DIR=/app/data/image-cache
       - TZ=Europe/Rome
     ports:
       # Loopback-only debug access; 8000 is taken by lesgoski's web on this host.
@@ -66,6 +67,7 @@ services:
     env_file: .env
     environment:
       - DATABASE_URL=sqlite:////app/data/poghiamo.db
+      - IMAGE_CACHE_DIR=/app/data/image-cache
       - BACKUP_DIR=/app/backups
       - TZ=Europe/Rome
     volumes:

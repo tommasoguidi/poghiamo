@@ -95,8 +95,9 @@
                     <label class="flex items-start gap-3 bg-card border border-zinc-800 has-[:checked]:border-primary/60 rounded-xl px-4 py-3 cursor-pointer transition-colors">
                         <input type="checkbox" name="c" value="{{ c.id }}"
                                class="mt-2 h-6 w-6 shrink-0 rounded-md border-zinc-600 bg-zinc-900 text-primary focus:ring-primary focus:ring-offset-0">
-                        {% if c.image_url %}
-                        <img src="{{ c.image_url }}" alt="" loading="lazy" class="w-10 h-10 shrink-0 rounded-full object-cover bg-zinc-800">
+                        {% set picture = c.image_url | img %}
+                        {% if picture %}
+                        <img src="{{ picture }}" alt="" loading="lazy" class="w-10 h-10 shrink-0 rounded-full object-cover bg-zinc-800">
                         {% else %}
                         <div class="w-10 h-10 shrink-0 rounded-full bg-zinc-800 flex items-center justify-center text-zinc-400 font-bold">{{ c.name[0] | upper }}</div>
                         {% endif %}

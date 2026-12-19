@@ -23,6 +23,8 @@ ADMIN_PASSWORD: str = os.getenv("ADMIN_PASSWORD", "")
 
 # Backups
 BACKUP_DIR: str = os.getenv("BACKUP_DIR", "./backups")
+# Artist pictures fetched from Deezer and served from our address (services.images).
+IMAGE_CACHE_DIR: str = os.getenv("IMAGE_CACHE_DIR", "./image-cache")
 BACKUP_KEEP: int = int(os.getenv("BACKUP_KEEP", 14))
 
 # Events pipeline

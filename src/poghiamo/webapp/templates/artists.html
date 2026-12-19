@@ -70,8 +70,9 @@
                 data-id="{{ f.artist.id }}" data-name="{{ f.artist.name|lower }}"
                 data-followed="{{ f.created_at.isoformat() if f.created_at else '' }}">
                 <div class="flex items-center gap-3 min-w-0">
-                    {% if f.artist.image_url %}
-                    <img src="{{ f.artist.image_url }}" alt="" class="w-10 h-10 rounded-full object-cover bg-zinc-800">
+                    {% set picture = f.artist.image_url | img %}
+                    {% if picture %}
+                    <img src="{{ picture }}" alt="" class="w-10 h-10 rounded-full object-cover bg-zinc-800">
                     {% else %}
                     <div class="w-10 h-10 rounded-full bg-zinc-800 flex items-center justify-center text-zinc-400 font-bold">
                         {{ f.artist.name[0]|upper }}
@@ -146,7 +147,7 @@ function isFollowed(r) {
     // The followed artists, read once from the list on the page.
     const FOLLOWED = Array.from(document.querySelectorAll("#followed-list > li")).map(function (li) {
         const img = li.querySelector("img");
-        return { id: li.dataset.id, name: li.querySelector("a").textContent.trim(), image_url: img ? img.src : null };
+        return { id: li.dataset.id, name: li.querySelector("a").textContent.trim(), image: img ? img.src : null };
     });
 
     let query = "";        // trimmed text in the box
@@ -246,7 +247,7 @@ function isFollowed(r) {
                 return pa - pb || a.name.localeCompare(b.name);
             })
             .map(function (a) {
-                const el = row("a", a.name, a.image_url, a.name.charAt(0).toUpperCase(), null, "segui già", "text-emerald-400");
+                const el = row("a", a.name, a.image, a.name.charAt(0).toUpperCase(), null, "segui già", "text-emerald-400");
                 el.href = "/artists/" + a.id;
                 return el;
             });
@@ -259,7 +260,7 @@ function isFollowed(r) {
                 note = "Cerco…";
             } else {
                 rows = (found || []).filter(function (r) { return !isFollowed(r); }).map(function (r) {
-                    const el = row("button", r.name, r.image_url, r.name.charAt(0).toUpperCase(), null, "+ Segui", "text-primary border border-primary/40 rounded-full px-3 py-1");
+                    const el = row("button", r.name, r.image, r.name.charAt(0).toUpperCase(), null, "+ Segui", "text-primary border border-primary/40 rounded-full px-3 py-1");
                     el.addEventListener("click", function () { submitAdd(r.name, r.deezer_id, r.image_url); });
                     return el;
                 });

@@ -41,6 +41,7 @@ from poghiamo.services import (
     artist_search,
     feed,
     home_probe,
+    images,
     notifications,
     notify,
     password_reset,
@@ -152,6 +153,7 @@ def _it_month(d):
 
 
 templates.env.filters["it_date"] = _it_date
+templates.env.filters["img"] = images.local_url
 templates.env.filters["it_month"] = _it_month
 templates.env.filters["it_ago"] = ago_it
 templates.env.filters["local_time"] = home_probe.local_time
@@ -645,7 +647,8 @@ def api_artists_search(
     except requests.RequestException as e:
         logger.warning(f"Deezer search failed for '{q}': {e}")
         return JSONResponse({"results": [], "degraded": True})
-    results = [{**s.model_dump(), "label": s.name} for s in suggestions]
+    # image_url is what the add form stores, image what the page shows.
+    results = [{**s.model_dump(), "label": s.name, "image": images.local_url(s.image_url)} for s in suggestions]
     return JSONResponse({"results": results})
 
 
@@ -849,6 +852,15 @@ def import_retry(import_id: int, db: Session = Depends(get_db), user: User = Dep
         spotify_import.retry(imp)
         db.commit()
     return RedirectResponse(f"/artists/import/{import_id}", status_code=303)
+
+
+@app.get("/img/artist/{picture}.jpg")
+def artist_picture(picture: str, user: User = Depends(require_user)):
+    path = images.picture_file(picture)
+    if path is None:
+        return Response(status_code=404, headers={"Cache-Control": "no-store"})
+    # The hash names one picture for good, so browsers may keep it.
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=2592000, immutable"})
 
 
 @app.get("/artists/{artist_id}", response_class=HTMLResponse)

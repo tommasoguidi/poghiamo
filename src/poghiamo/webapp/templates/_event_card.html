@@ -3,8 +3,9 @@
    links to the artist's page unless the page sets `link_artist = false` (the artist page
    itself, where it would link to itself). #}
 <li class="{{ 'bg-primary/10 border-primary/60' if accent else 'bg-card border-zinc-800' }} border rounded-2xl p-4 flex gap-4{{ ' opacity-40' if e.is_past }}">
-    {% if e.artist.image_url %}
-    <img src="{{ e.artist.image_url }}" alt="" class="w-14 h-14 rounded-xl object-cover bg-zinc-800 shrink-0">
+    {% set picture = e.artist.image_url | img %}
+    {% if picture %}
+    <img src="{{ picture }}" alt="" class="w-14 h-14 rounded-xl object-cover bg-zinc-800 shrink-0">
     {% else %}
     <div class="w-14 h-14 rounded-xl bg-zinc-800 flex items-center justify-center text-zinc-400 font-bold shrink-0">
         {{ e.artist.name[0]|upper }}

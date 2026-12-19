@@ -55,7 +55,7 @@ def run_purge_reset_links():
     ones nobody used, and Spotify imports within a week. Old home probes go in
     the same nightly pass."""
     from poghiamo.database.engine import SessionLocal
-    from poghiamo.services import home_probe, password_reset, spotify_import
+    from poghiamo.services import home_probe, images, password_reset, spotify_import
 
     db = SessionLocal()
     try:
@@ -63,6 +63,9 @@ def run_purge_reset_links():
         probes = home_probe.prune(db)
         imports = spotify_import.purge_expired(db)
         db.commit()
+        pictures = images.prune()
+        if pictures:
+            logger.info(f"Removed {pictures} cached artist picture(s).")
         if removed:
             logger.info(f"Removed {removed} expired password reset link(s).")
         if imports:
