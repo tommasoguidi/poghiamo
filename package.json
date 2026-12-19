@@ -6,6 +6,7 @@
   },
   "scripts": {
     "build:css": "tailwindcss -i src/poghiamo/webapp/static/input.css -o src/poghiamo/webapp/static/tailwind.css --minify",
-    "watch:css": "tailwindcss -i src/poghiamo/webapp/static/input.css -o src/poghiamo/webapp/static/tailwind.css --watch"
+    "watch:css": "tailwindcss -i src/poghiamo/webapp/static/input.css -o src/poghiamo/webapp/static/tailwind.css --watch",
+    "test:js": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test 'tests/js/*.test.mjs'"
   }
 }
