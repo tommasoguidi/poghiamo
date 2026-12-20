@@ -3,12 +3,13 @@
 {% block header %}
 <div class="flex items-center justify-between gap-4">
     <h1 class="text-2xl font-bold text-cream">Artisti che <span class="text-primary">amo</span></h1>
-    {# Our own drawing of the Spotify mark, inline: nothing is loaded from Spotify. #}
+    {# Our own drawing of the Spotify mark, in our colours, inline: nothing is
+       loaded from Spotify. #}
     <button type="button" id="spotify-open" aria-label="Importazione da Spotify" aria-haspopup="dialog"
             class="w-11 h-11 -mr-1.5 shrink-0 flex items-center justify-center rounded-full hover:bg-zinc-800 active:scale-95 transition-all">
         <svg class="w-8 h-8" viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="12" cy="12" r="11" fill="#1DB954"/>
-            <g fill="none" stroke="#121212" stroke-linecap="round">
+            <circle cx="12" cy="12" r="11" class="fill-primary"/>
+            <g fill="none" class="stroke-background" stroke-linecap="round">
                 <path d="M6.2 9.2C9.9 8 14.3 8.3 17.8 10.3" stroke-width="2.1"/>
                 <path d="M6.9 12.5c3-.9 6.5-.6 9.3 1" stroke-width="1.8"/>
                 <path d="M7.6 15.7c2.5-.7 5.1-.5 7.3.8" stroke-width="1.5"/>
@@ -46,6 +47,15 @@
     /* While typing on a phone the tab bar steps aside, so only the search box
        sits on the keyboard. */
     body.search-typing #tabbar { display: none; }
+    /* The count of upcoming dates as a ticket: a notch cut into each end, and
+       the perforation (a dashed border in the markup) between stub and rest. */
+    .ticket {
+        border-radius: 3px;
+        -webkit-mask: radial-gradient(circle 3.5px at 0 50%, transparent 95%, #000) left / 51% 100% no-repeat,
+                      radial-gradient(circle 3.5px at 100% 50%, transparent 95%, #000) right / 51% 100% no-repeat;
+                mask: radial-gradient(circle 3.5px at 0 50%, transparent 95%, #000) left / 51% 100% no-repeat,
+                      radial-gradient(circle 3.5px at 100% 50%, transparent 95%, #000) right / 51% 100% no-repeat;
+    }
 </style>
 
 <div class="max-w-3xl mx-auto px-6 pt-6 space-y-6">
@@ -97,11 +107,23 @@
                         {% endif %}
                         <div class="min-w-0">
                             <a href="/artists/{{ f.artist.id }}" class="text-cream font-medium truncate hover:text-primary transition-colors block">{{ f.artist.name }}</a>
-                            <div class="text-xs text-zinc-500" data-artist-id="{{ f.artist.id }}"
-                                 data-status="{{ f.artist.resolution_status }}">
-                                {% if f.artist.resolution_status == 'pending' %}identificazione in corso…
-                                {% elif f.artist.resolution_status == 'unmatched' %}da verificare
-                                {% elif f.artist.country %}{{ f.artist.country }}{% endif %}
+                            {# The ticket sits beside the status, not inside it: the status poll rewrites that text. #}
+                            <div class="flex items-center gap-2">
+                                {% set dates = upcoming.get(f.artist.id, 0) %}
+                                {% if dates %}
+                                {% set label = "1 data in arrivo" if dates == 1 else dates ~ " date in arrivo" %}
+                                <span class="ticket mt-1 shrink-0 inline-flex bg-primary text-background text-[11px] leading-none"
+                                      title="{{ label }}" role="img" aria-label="{{ label }}">
+                                    <span class="pl-2 pr-1.5 py-1 font-extrabold" aria-hidden="true">{{ dates }}</span>
+                                    <span class="pl-1.5 pr-2 py-1 font-semibold border-l border-dashed border-background/60" aria-hidden="true">{{ "data" if dates == 1 else "date" }}</span>
+                                </span>
+                                {% endif %}
+                                <div class="text-xs text-zinc-500{{ ' mt-1' if dates }}" data-artist-id="{{ f.artist.id }}"
+                                     data-status="{{ f.artist.resolution_status }}">
+                                    {% if f.artist.resolution_status == 'pending' %}identificazione in corso…
+                                    {% elif f.artist.resolution_status == 'unmatched' %}da verificare
+                                    {% elif f.artist.country %}{{ f.artist.country }}{% endif %}
+                                </div>
                             </div>
                         </div>
                     </div>

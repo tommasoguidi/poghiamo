@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import joinedload
 
 from poghiamo import geo
@@ -167,10 +167,14 @@ def artist_events(db, artist_id: int):
     return _load(db, (Event.artist_id == artist_id) & (Event.date >= dt.date.today()), Event.date.asc())
 
 
-def artists_with_upcoming(db, artist_ids) -> set[int]:
-    """The artists among these whose page lists at least one date, by the same
-    rule as artist_events."""
+def upcoming_date_counts(db, artist_ids) -> dict[int, int]:
+    """How many dates the page of each of these artists lists, by the same rule
+    as artist_events. Artists with none are left out."""
     if not artist_ids:
-        return set()
-    query = select(Event.artist_id).where(Event.artist_id.in_(artist_ids), Event.date >= dt.date.today())
-    return set(db.scalars(query.distinct()))
+        return {}
+    query = (
+        select(Event.artist_id, func.count())
+        .where(Event.artist_id.in_(artist_ids), Event.date >= dt.date.today())
+        .group_by(Event.artist_id)
+    )
+    return dict(db.execute(query).all())

@@ -646,7 +646,7 @@ def artists_page(
         .all()
     )
     # Artists with dates first, then the others, each part in name order.
-    upcoming = feed.artists_with_upcoming(db, [f.artist_id for f in follows])
+    upcoming = feed.upcoming_date_counts(db, [f.artist_id for f in follows])
     groups = [
         ("Con date in arrivo", [f for f in follows if f.artist_id in upcoming]),
         ("Senza date in arrivo", [f for f in follows if f.artist_id not in upcoming]),
@@ -660,6 +660,7 @@ def artists_page(
         "user": user,
         "follows": follows,
         "groups": groups,
+        "upcoming": upcoming,
         "followed": followed,
         "spotify_import": spotify_import.current_import(db, user),
     }

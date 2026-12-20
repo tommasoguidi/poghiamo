@@ -796,6 +796,9 @@ def test_the_spotify_panel_tells_where_the_import_stands(client, db, alice, payl
 
 def test_the_link_under_the_list_moved_to_the_panel(client, db, alice):
     page_html = client.get("/artists").text
+    # The Spotify mark in our own colours.
+    assert 'class="fill-primary"' in page_html and 'class="stroke-background"' in page_html
+    assert "#1DB954" not in page_html
     assert page_html.count('href="/artists/import"') == 2  # the panel, and the empty page's button
     follow(db, alice, "Marco Castello", deezer_id=200)
     page_html = client.get("/artists").text

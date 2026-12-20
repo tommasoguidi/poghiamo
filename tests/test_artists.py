@@ -1,5 +1,6 @@
 """Artists: search proxy, add/dedup, unfollow persistence, regions, enrichment."""
 
+import re
 from datetime import datetime, timezone
 
 import pytest
@@ -109,14 +110,14 @@ def test_artists_with_dates_come_first_each_part_by_name(client, db):
 
     user = _login_user(client, db)
     today = dt.date.today()
-    dates = {"Zen Circus": today, "Calcutta": None, "Ásgeir": today + dt.timedelta(days=40),
-             "Baustelle": today - dt.timedelta(days=1), "Dente": None}
-    for name, date in dates.items():
+    dates = {"Zen Circus": [today], "Calcutta": [], "Ásgeir": [today + dt.timedelta(days=40), today + dt.timedelta(days=41)],
+             "Baustelle": [today - dt.timedelta(days=1)], "Dente": []}
+    for name, days in dates.items():
         artist = Artist(name=name, name_normalized=artist_search.normalize_name(name))
         db.add(artist)
         db.flush()
         db.add(Follow(user_id=user.id, artist_id=artist.id))
-        if date is not None:
+        for date in days:
             db.add(Event(artist_id=artist.id, date=date, city="Bologna", city_normalized="bologna"))
     db.commit()
 
@@ -127,6 +128,11 @@ def test_artists_with_dates_come_first_each_part_by_name(client, db):
     assert with_dates.index("Ásgeir") < with_dates.index("Zen Circus")
     assert without.index("Baustelle") < without.index("Calcutta") < without.index("Dente")
     assert "Zen Circus" not in without and "Baustelle" not in with_dates
+    # Each artist with dates carries a ticket with how many.
+    rows = with_dates.split("<li")[1:]
+    tickets = [(re.search(r">([^<]+)</a>", r).group(1), re.search(r'class="ticket[^"]*"\s*title="([^"]+)"', r).group(1)) for r in rows]
+    assert tickets == [("Ásgeir", "2 date in arrivo"), ("Zen Circus", "1 data in arrivo")]
+    assert 'class="ticket' not in without
 
 
 def test_one_part_alone_has_no_empty_twin(client, db):
