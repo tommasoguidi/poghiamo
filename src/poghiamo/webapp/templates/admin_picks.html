@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+
+{% block header %}
+{% import "_settings_ui.html" as ui %}
+{{ ui.back_header("Fidati di " ~ admin_name, href="/artists") }}
+{% endblock %}
+
+{% block content %}
+{% import "_pick_list.html" as picks %}
+{% set has_zones = user.regions or user.provinces %}
+{% set titles = {
+    "near": ("Suonano nelle tue zone", "Hanno almeno una data dove hai detto che ti interessa."),
+    "dates": ("Con date altrove" if has_zones else "Con date in arrivo", ""),
+    "no_dates": ("Senza date in arrivo", "Per ora: quando ne escono, le trovi nei Concerti."),
+    "removed": ("Rimossi da te", "Li avevi tolti dai tuoi artisti: tornano solo se li scegli."),
+    "followed": ("Li seguite già in due", ""),
+} %}
+{% set fresh = sections["near"] + sections["dates"] + sections["no_dates"] %}
+{% set choosable = fresh or sections["removed"] %}
+<form id="pick-form" method="post" action="/artists/picks">
+<div class="max-w-3xl mx-auto px-5 pt-5 pb-8 space-y-6">
+    {% if fresh %}
+    <div class="bg-card rounded-2xl border border-zinc-800 p-5 space-y-3 text-sm">
+        <p class="text-lg font-semibold text-cream">{{ pitch }}</p>
+        <p class="text-zinc-400">
+            Questi sono gli artisti che segue {{ admin_name }}. Scegli tu chi seguire, uno per uno,
+            oppure prendi il pacchetto completo.
+        </p>
+        <button type="button" id="pick-blind"
+                class="w-full bg-zinc-800 hover:bg-zinc-700 text-cream font-semibold py-3 px-5 rounded-xl active:scale-95 transition-all text-center">Mi fido alla cieca</button>
+    </div>
+    {% else %}
+    <div class="bg-card rounded-2xl border border-zinc-800 p-5 space-y-2 text-sm">
+        <p class="text-lg font-semibold text-cream">Niente di nuovo da {{ admin_name }}</p>
+        <p class="text-zinc-400">
+            {% if sections["removed"] %}Quelli che non segui li hai già tolti tu: ognuno ha i suoi gusti.
+            {% else %}Segui già tutti i suoi artisti. Più fiducia di così non si può.{% endif %}
+        </p>
+    </div>
+    {% endif %}
+
+    {% for key, rows in sections.items() if rows %}
+    {% set title, note = titles[key] %}
+    {% set open = key in ("near", "dates") or (key == "no_dates" and not sections["near"] and not sections["dates"]) %}
+    {% call picks.section(key, title, rows | length, note, open=open, buttons=key != "followed") %}
+        {% if key == "followed" %}
+        <p class="text-sm text-zinc-400 leading-relaxed">{{ rows | map(attribute="artist.name") | join(" · ") }}</p>
+        {% else %}
+        {% for p in rows %}
+        {% call picks.row("a", p.artist.id, p.artist.name, p.artist.image_url) %}
+            <span class="block text-cream font-medium truncate">{{ p.artist.name }}</span>
+            <p class="text-xs text-zinc-400 mt-0.5">
+                {%- if p.dates -%}
+                {{ "1 data in arrivo" if p.dates == 1 else p.dates ~ " date in arrivo" }}
+                {%- if p.dates_near and p.dates > 1 %}, {{ p.dates_near }} nelle tue zone{% endif %}
+                {%- elif p.artist.last_scanned_at -%}
+                Nessuna data per ora
+                {%- else -%}
+                Sto ancora cercando le date
+                {%- endif -%}
+            </p>
+            {% if p.next_event %}
+            <p class="text-xs text-zinc-500 truncate">
+                {{- "La prima da te" if p.dates_near else "La prossima" }}: {% if p.next_event.city %}{{ p.next_event.city }}, {% endif %}{{ p.next_event.date | it_date -}}
+            </p>
+            {% endif %}
+        {% endcall %}
+        {% endfor %}
+        {% endif %}
+    {% endcall %}
+    {% endfor %}
+    {% if choosable %}
+    <div class="h-20" aria-hidden="true"></div>  {# room for the bar below #}
+    {% endif %}
+</div>
+</form>
+
+{% if choosable %}
+{% call picks.dock() %}
+<a href="/artists" class="bg-zinc-800 hover:bg-zinc-700 text-cream font-semibold py-3 px-5 rounded-xl active:scale-95 transition-all text-center">Annulla</a>
+{% endcall %}
+{{ picks.script() }}
+{% endif %}
+{% if fresh %}
+<script>
+(function () {
+    // Ticks everyone, the folded sections too, but not the artists the user had
+    // removed: those come back one by one.
+    var form = document.getElementById("pick-form");
+    var blind = document.getElementById("pick-blind");
+    var boxes = Array.from(form.querySelectorAll('details:not([data-section="removed"]) input[type="checkbox"]'));
+    function all() { return boxes.every(function (b) { return b.checked; }); }
+    function label() { blind.textContent = all() ? "Ci ho ripensato" : "Mi fido alla cieca"; }
+    blind.addEventListener("click", function () {
+        var tick = !all();
+        boxes.forEach(function (b) { b.checked = tick; });
+        form.dispatchEvent(new Event("change"));
+    });
+    form.addEventListener("change", label);
+    label();
+})();
+</script>
+{% endif %}
+{% endblock %}

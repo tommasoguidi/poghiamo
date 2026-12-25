@@ -46,6 +46,12 @@
             <li><span class="text-cream">Dati dell'account</span>: solo l'ultimo anno.</li>
         </ul>
         <p>Spotify impiega un po' a prepararli, la cronologia estesa più dell'altro. Quando sono pronti scarichi uno zip.</p>
+        {% if trusted_admin %}
+        <p class="rounded-xl bg-primary/10 border border-primary/30 px-4 py-3 text-cream">
+            {{ spotify_pitch }}
+            <a href="/artists/picks" class="text-primary font-medium whitespace-nowrap">Mi fido</a>
+        </p>
+        {% endif %}
         <h3 class="pt-2 font-semibold text-cream">2. Scegli lo zip</h3>
         <p>
             Lo zip viene letto qui, su questo dispositivo. A poghiamo arrivano solo i nomi degli artisti,

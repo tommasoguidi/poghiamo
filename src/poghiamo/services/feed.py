@@ -167,6 +167,22 @@ def artist_events(db, artist_id: int):
     return _load(db, (Event.artist_id == artist_id) & (Event.date >= dt.date.today()), Event.date.asc())
 
 
+def upcoming_by_artist(db, artist_ids) -> dict[int, list[Event]]:
+    """The dates the page of each of these artists lists, soonest first, by the
+    same rule as artist_events. Artists with none are left out."""
+    if not artist_ids:
+        return {}
+    query = (
+        select(Event)
+        .where(Event.artist_id.in_(artist_ids), Event.date >= dt.date.today())
+        .order_by(Event.date)
+    )
+    by_artist: dict[int, list[Event]] = {}
+    for event in db.execute(query).scalars():
+        by_artist.setdefault(event.artist_id, []).append(event)
+    return by_artist
+
+
 def upcoming_date_counts(db, artist_ids) -> dict[int, int]:
     """How many dates the page of each of these artists lists, by the same rule
     as artist_events. Artists with none are left out."""

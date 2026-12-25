@@ -1,5 +1,5 @@
 """Following an artist, the same way from every entry point: the search box, a
-custom event, and the Spotify import.
+custom event, the Spotify import, and the admin's artists.
 
 The artist is shared across users and found by Deezer id first, then by
 normalized name, so a free-text add and a pick from the suggestions land on the
@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from sqlalchemy import select
 
-from poghiamo.database.models import FOLLOW_FROM_IMPORT, Artist, Follow
+from poghiamo.database.models import FOLLOWED_IN_BULK, Artist, Follow
 from poghiamo.services.artist_search import normalize_name
 
 
@@ -47,13 +47,19 @@ def follow_artist(
     image_url: str | None = None,
     source: str = "manual",
 ) -> Artist:
-    """Make the user's follow of this artist active and return the artist. The
-    caller commits.
+    """Make the user's follow of this artist active and return the artist, found
+    or created from its name and Deezer page. The caller commits."""
+    artist = find_or_create_artist(db, name, deezer_id=deezer_id, image_url=image_url)
+    follow_known_artist(db, user, artist, source=source)
+    return artist
+
+
+def follow_known_artist(db, user, artist: Artist, *, source: str = "manual") -> None:
+    """The same for an artist already at hand. The caller commits.
 
     A removed follow comes back as the same row. On a follow already active,
-    an add by hand wins over an import, so the artist moves up the scan queue;
-    an import never demotes an add by hand."""
-    artist = find_or_create_artist(db, name, deezer_id=deezer_id, image_url=image_url)
+    an add by hand wins over a bulk one, so the artist moves up the scan queue;
+    a bulk one never demotes an add by hand."""
     follow = (
         db.query(Follow).filter(Follow.user_id == user.id, Follow.artist_id == artist.id).first()
     )
@@ -67,9 +73,8 @@ def follow_artist(
         follow.state = "active"
         follow.removed_at = None
         follow.source = source
-    elif source != FOLLOW_FROM_IMPORT:
+    elif source not in FOLLOWED_IN_BULK:
         follow.source = source
-    return artist
 
 
 def followed_artist_ids():
@@ -78,15 +83,15 @@ def followed_artist_ids():
 
 
 def added_by_hand():
-    """Correlated EXISTS on Artist: the artist has an active follow that did not
-    come from an import (an add from search, a custom event). The scheduler's
-    lanes serve these artists before the ones followed only through imports."""
+    """Correlated EXISTS on Artist: the artist has an active follow that was not
+    made in bulk (an add from search, a custom event). The scheduler's lanes
+    serve these artists before the ones followed only in bulk."""
     return (
         select(Follow.id)
         .where(
             Follow.artist_id == Artist.id,
             Follow.state == "active",
-            Follow.source != FOLLOW_FROM_IMPORT,
+            Follow.source.not_in(FOLLOWED_IN_BULK),
         )
         .exists()
     )

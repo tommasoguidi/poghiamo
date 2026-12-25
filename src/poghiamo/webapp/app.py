@@ -38,6 +38,7 @@ from poghiamo.database.models import (
 )
 from poghiamo import geo
 from poghiamo.services import (
+    admin_picks,
     artist_search,
     feed,
     home_probe,
@@ -630,10 +631,19 @@ def offline_page(request: Request):
 # --- ARTISTS ---
 
 
+def _trust_offer(db, user) -> dict:
+    """What the pages about Spotify need to offer the admin's artists instead."""
+    admin = admin_picks.trusted_admin(db, user)
+    if admin is None:
+        return {}
+    return {"trusted_admin": admin, "spotify_pitch": admin_picks.pitch(admin, spotify=True)}
+
+
 @app.get("/artists", response_class=HTMLResponse)
 def artists_page(
     request: Request,
     imported: int | None = None,
+    picked: int | None = None,
     db: Session = Depends(get_db),
     user: User = Depends(require_user),
 ):
@@ -663,11 +673,15 @@ def artists_page(
         "upcoming": upcoming,
         "followed": followed,
         "spotify_import": spotify_import.current_import(db, user),
+        **_trust_offer(db, user),
     }
     # Back from confirming an import: how many were added, and when their dates come.
     if imported is not None:
         context["imported"] = max(imported, 0)
         context["imported_eta"] = _first_scans_eta(db) if imported > 0 else None
+    # Back from picking among the admin's artists.
+    if picked is not None:
+        context["picked"] = max(picked, 0)
     return templates.TemplateResponse(request=request, name="artists.html", context=context)
 
 
@@ -810,7 +824,11 @@ def import_upload_page(
     return templates.TemplateResponse(
         request=request,
         name="import_upload.html",
-        context={"user": user, "current": spotify_import.current_import(db, user)},
+        context={
+            "user": user,
+            "current": spotify_import.current_import(db, user),
+            **_trust_offer(db, user),
+        },
     )
 
 
@@ -889,6 +907,43 @@ def import_retry(import_id: int, db: Session = Depends(get_db), user: User = Dep
         spotify_import.retry(imp)
         db.commit()
     return RedirectResponse(f"/artists/import/{import_id}", status_code=303)
+
+
+# --- The admin's artists ("Fidati di <admin>", services.admin_picks) ---
+# Also before /artists/{artist_id}.
+
+
+@app.get("/artists/picks", response_class=HTMLResponse)
+def picks_page(
+    request: Request, db: Session = Depends(get_db), user: User = Depends(require_user)
+):
+    admin = admin_picks.trusted_admin(db, user)
+    if admin is None:
+        return RedirectResponse("/artists", status_code=303)
+    return templates.TemplateResponse(
+        request=request,
+        name="admin_picks.html",
+        context={
+            "user": user,
+            "admin_name": admin.username,
+            "pitch": admin_picks.pitch(admin),
+            "sections": admin_picks.review(db, user, admin),
+        },
+    )
+
+
+@app.post("/artists/picks")
+def picks_confirm(
+    a: Annotated[list[int], Form()] = [],
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user),
+):
+    admin = admin_picks.trusted_admin(db, user)
+    if admin is None:
+        return RedirectResponse("/artists", status_code=303)
+    added = admin_picks.confirm(db, user, admin, set(a))
+    db.commit()
+    return RedirectResponse(f"/artists?picked={added}", status_code=303)
 
 
 @app.get("/img/artist/{picture}.jpg")

@@ -3,10 +3,23 @@
 {% block header %}
 <div class="flex items-center justify-between gap-4">
     <h1 class="text-2xl font-bold text-cream">Artisti che <span class="text-primary">amo</span></h1>
+    <div class="flex items-center gap-1 -mr-1.5 shrink-0">
+    {% if trusted_admin %}
+    <a href="/artists/picks" id="picks-open" aria-label="Fidati di {{ trusted_admin.username }}"
+       class="w-11 h-11 shrink-0 flex items-center justify-center rounded-full hover:bg-zinc-800 active:scale-95 transition-all">
+        <svg class="w-8 h-8" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="11" class="fill-primary"/>
+            <g fill="none" class="stroke-background" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M7 11.2h2v6H7z"/>
+                <path d="M9 11.6l2.6-5.1c1.2 0 1.9.8 1.7 2l-.4 2.2h3.3c1 0 1.6.8 1.4 1.7l-.9 3.6c-.2.8-.8 1.2-1.5 1.2H9"/>
+            </g>
+        </svg>
+    </a>
+    {% endif %}
     {# Our own drawing of the Spotify mark, in our colours, inline: nothing is
        loaded from Spotify. #}
     <button type="button" id="spotify-open" aria-label="Importazione da Spotify" aria-haspopup="dialog"
-            class="w-11 h-11 -mr-1.5 shrink-0 flex items-center justify-center rounded-full hover:bg-zinc-800 active:scale-95 transition-all">
+            class="w-11 h-11 shrink-0 flex items-center justify-center rounded-full hover:bg-zinc-800 active:scale-95 transition-all">
         <svg class="w-8 h-8" viewBox="0 0 24 24" aria-hidden="true">
             <circle cx="12" cy="12" r="11" class="fill-primary"/>
             <g fill="none" class="stroke-background" stroke-linecap="round">
@@ -16,6 +29,7 @@
             </g>
         </svg>
     </button>
+    </div>
 </div>
 
 {# One box for both jobs: it searches the followed artists and, from two
@@ -64,6 +78,12 @@
         {% if imported == 0 %}Nessun artista nuovo: quelli che hai scelto li seguivi già.
         {% elif imported == 1 %}Aggiunto 1 artista. Cerco i suoi concerti: le date {{ imported_eta }}.
         {% else %}Aggiunti {{ imported }} artisti. Cerco i loro concerti: le date {{ imported_eta }}.{% endif %}
+    </div>
+    {% elif picked is defined and trusted_admin %}
+    <div class="px-4 py-3 bg-emerald-500/10 border border-emerald-500/30 rounded-xl text-emerald-300 text-sm">
+        {% if picked == 0 %}Nessun artista nuovo: quelli che hai scelto li seguivi già.
+        {% elif picked == 1 %}Aggiunto 1 artista, garantisce {{ trusted_admin.username }}. Le sue date, se ne ha, sono già nei Concerti.
+        {% else %}Aggiunti {{ picked }} artisti, garantisce {{ trusted_admin.username }}. Le date già trovate sono nei Concerti.{% endif %}
     </div>
     {% elif spotify_import %}
     <a href="/artists/import/{{ spotify_import.id }}"
@@ -142,6 +162,10 @@
         {% if not spotify_import %}
         <a href="/artists/import" class="inline-block bg-zinc-800 hover:bg-zinc-700 text-cream font-semibold py-3 px-5 rounded-xl active:scale-95 transition-all">Importa da Spotify</a>
         {% endif %}
+        {% if trusted_admin %}
+        <p class="pt-4">{{ spotify_pitch }}</p>
+        <a href="/artists/picks" class="inline-block bg-zinc-800 hover:bg-zinc-700 text-cream font-semibold py-3 px-5 rounded-xl active:scale-95 transition-all">Mi fido</a>
+        {% endif %}
     </div>
     {% endif %}
     <div class="h-20 md:hidden" aria-hidden="true"></div>  {# room for the docked search bar #}
@@ -195,6 +219,12 @@
            class="block w-full text-center bg-primary hover:bg-rose-600 text-white font-semibold py-3 rounded-xl active:scale-95 transition-all">
             {{- "Importa di nuovo" if user.spotify_imported_at else "Importa da Spotify" -}}
         </a>
+        {% if trusted_admin %}
+        <p class="text-center text-sm text-zinc-400">
+            {{ spotify_pitch }}
+            <a href="/artists/picks" class="text-primary font-medium whitespace-nowrap">Mi fido</a>
+        </p>
+        {% endif %}
         {% endif %}
     </div>
 </dialog>

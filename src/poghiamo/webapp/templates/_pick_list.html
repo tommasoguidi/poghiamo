@@ -1,0 +1,109 @@
+{# Choosing artists from a long list: folding sections of rows with a checkbox,
+   and a bar above the tab bar that counts and sends the choice. Used by the
+   Spotify import review and by the admin's artists. The page wraps the sections
+   in <form id="pick-form">, then calls dock() and script(). Nothing is ever
+   ticked beforehand. #}
+
+{# rows: how many rows the section has; extras: how many of them start hidden;
+   buttons: whether "Tutti" and "Nessuno" make sense here. #}
+{% macro section(key, title, rows, note="", extras=0, open=false, buttons=true) %}
+<details class="group" data-section="{{ key }}" {{ "open" if open }}>
+    <summary class="flex items-center justify-between gap-3 cursor-pointer list-none [&::-webkit-details-marker]:hidden py-1">
+        <h2 class="text-xs font-semibold uppercase tracking-wide text-zinc-400">{{ title }} ({{ rows }})</h2>
+        <svg class="w-4 h-4 text-zinc-500 transition-transform group-open:rotate-180" viewBox="0 0 24 24" fill="none"
+             stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+    </summary>
+    <div class="pt-2 space-y-3">
+        {% if not buttons %}
+        {{ caller() }}
+        {% else %}
+        <div class="flex items-center justify-between gap-3">
+            <p class="text-xs text-zinc-500">{{ note }}</p>
+            <div class="flex items-center gap-1 text-xs shrink-0">
+                <button type="button" data-all class="px-3 py-1.5 rounded-full text-zinc-400 hover:text-cream transition-colors">Tutti</button>
+                <button type="button" data-none class="px-3 py-1.5 rounded-full text-zinc-400 hover:text-cream transition-colors">Nessuno</button>
+            </div>
+        </div>
+        <ul class="space-y-2">
+            {{ caller() }}
+        </ul>
+        {% if extras %}
+        <button type="button" data-more class="text-sm text-primary font-medium px-1 py-1">Mostra altri {{ extras }}</button>
+        {% endif %}
+        {% endif %}
+    </div>
+</details>
+{% endmacro %}
+
+{# One artist. The caller's block is what goes under and beside the name. #}
+{% macro row(field, value, name, image_url, extra=false) %}
+<li{% if extra %} class="hidden" data-extra{% endif %}>
+    <label class="flex items-start gap-3 bg-card border border-zinc-800 has-[:checked]:border-primary/60 rounded-xl px-4 py-3 cursor-pointer transition-colors">
+        <input type="checkbox" name="{{ field }}" value="{{ value }}"
+               class="mt-2 h-6 w-6 shrink-0 rounded-md border-zinc-600 bg-zinc-900 text-primary focus:ring-primary focus:ring-offset-0">
+        {% set picture = image_url | img %}
+        {% if picture %}
+        <img src="{{ picture }}" alt="" loading="lazy" class="w-10 h-10 shrink-0 rounded-full object-cover bg-zinc-800">
+        {% else %}
+        <div class="w-10 h-10 shrink-0 rounded-full bg-zinc-800 flex items-center justify-center text-zinc-400 font-bold">{{ name[0] | upper }}</div>
+        {% endif %}
+        <div class="min-w-0 flex-1">
+            {{ caller() }}
+        </div>
+    </label>
+</li>
+{% endmacro %}
+
+{# The caller's block is the second button of the bar. #}
+{% macro dock() %}
+<style>
+    #pick-dock { bottom: var(--tabbar-h); }
+    @media (min-width: 768px) { #pick-dock { bottom: 0; } }
+</style>
+<div id="pick-dock" class="fixed inset-x-0 z-40 bg-background/95 backdrop-blur border-t border-zinc-800 px-5 py-3">
+    <div class="max-w-3xl mx-auto flex gap-3">
+        <button type="submit" form="pick-form" id="pick-confirm" disabled
+                class="flex-1 bg-primary hover:bg-rose-600 text-white font-semibold py-3 px-5 rounded-xl active:scale-95 transition-all text-center disabled:opacity-40 disabled:active:scale-100">Scegli chi aggiungere</button>
+        {{ caller() }}
+    </div>
+</div>
+{% endmacro %}
+
+{% macro script() %}
+<script>
+(function () {
+    var form = document.getElementById("pick-form");
+    var button = document.getElementById("pick-confirm");
+    function update() {
+        var n = form.querySelectorAll('input[type="checkbox"]:checked').length;
+        button.disabled = n === 0;
+        button.textContent = n === 0 ? "Scegli chi aggiungere" : n === 1 ? "Aggiungi 1 artista" : "Aggiungi " + n + " artisti";
+    }
+    form.addEventListener("change", update);
+    form.querySelectorAll("details[data-section]").forEach(function (section) {
+        function boxes(selector) { return section.querySelectorAll(selector + ' input[type="checkbox"]'); }
+        var all = section.querySelector("[data-all]");
+        var none = section.querySelector("[data-none]");
+        var more = section.querySelector("[data-more]");
+        // "Tutti" picks only the rows in sight, never the ones behind "Mostra altri".
+        if (all) all.addEventListener("click", function () {
+            boxes("li:not(.hidden)").forEach(function (b) { b.checked = true; });
+            form.dispatchEvent(new Event("change"));
+        });
+        if (none) none.addEventListener("click", function () {
+            boxes("li").forEach(function (b) { b.checked = false; });
+            form.dispatchEvent(new Event("change"));
+        });
+        if (more) more.addEventListener("click", function () {
+            section.querySelectorAll("li[data-extra]").forEach(function (li) { li.classList.remove("hidden"); });
+            more.remove();
+        });
+    });
+    form.addEventListener("submit", function () {
+        button.disabled = true;
+        button.textContent = "Aggiungo…";
+    });
+    update();  // the browser may restore ticked boxes on back
+})();
+</script>
+{% endmacro %}
