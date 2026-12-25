@@ -49,6 +49,15 @@ def test_parse_reads_the_items_shape_too():
     assert [(e.city, e.date) for e in events] == [("Torino", dt.date(2026, 12, 5))]
 
 
+def test_ticket_link_falls_back_to_the_event_id():
+    # The shape DICE serves since August 2026: no perm_name on the artist page.
+    event = _event("6af1a43b0cdb540001fd7da0", "2027-01-29T21:00:00+01:00", "Bologna")
+    del event["perm_name"]
+    [e] = dice.parse_artist_page(_page("Cosmo", [{"events": [event]}]), "cosmo")
+    assert e.source_event_id == "6af1a43b0cdb540001fd7da0"
+    assert e.ticket_url == "https://dice.fm/event/6af1a43b0cdb540001fd7da0"
+
+
 def test_parse_rejects_a_page_for_another_artist():
     html = _page("Somebody Else", [{"events": [_event("e1", "2026-12-05T21:00:00+01:00", "Torino")]}])
     assert dice.parse_artist_page(html, "rares") == []

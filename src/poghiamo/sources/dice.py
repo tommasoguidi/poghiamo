@@ -104,7 +104,9 @@ def parse_artist_page(html: str, expected_name: str) -> list[ScrapedEvent]:
             if date is None:
                 continue
             loc = venue.get("location") or {}
-            perm = ev.get("perm_name")
+            # DICE dropped perm_name from the artist page in August 2026 and links
+            # its events by id, which redirects to the full address.
+            link_key = ev.get("perm_name") or ev.get("id")
             # DICE gives no province, but its addresses end with the CAP
             # ("Piazza Umberto I 13, 50012 Grassina, Italia"): the last five-digit
             # group, since a street number comes before it.
@@ -112,7 +114,7 @@ def parse_artist_page(html: str, expected_name: str) -> list[ScrapedEvent]:
             events.append(
                 ScrapedEvent(
                     source="dice",
-                    source_event_id=str(ev.get("id") or perm or ""),
+                    source_event_id=str(ev.get("id") or link_key or ""),
                     date=date,
                     time=_parse_time(ev.get("dates", {}).get("event_start_date")),
                     venue=venue.get("name"),
@@ -120,7 +122,7 @@ def parse_artist_page(html: str, expected_name: str) -> list[ScrapedEvent]:
                     postcode=caps[-1] if caps else None,
                     lat=_f(loc.get("lat")),
                     lon=_f(loc.get("lng")),
-                    ticket_url=f"https://dice.fm/event/{perm}" if perm else None,
+                    ticket_url=f"https://dice.fm/event/{link_key}" if link_key else None,
                     title=ev.get("name"),
                 )
             )
