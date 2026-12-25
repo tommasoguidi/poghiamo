@@ -42,7 +42,9 @@
 
 <script>
 (function () {
-  var NEWS_PENDING = {{ pending_news(user) | tojson }};  {# included only with a user, see base.html #}
+  {% set state = tour_state(user) %}  {# included only with a user, see base.html #}
+  var NEWS_PENDING = {{ state.news | tojson }};
+  var ADMIN = {{ state.admin | tojson }};  // whose artists can be picked; null leaves that step out
   var SPOTIFY_BODY = "Tocca il logo di Spotify: ti spiega come chiedere a Spotify i tuoi dati di ascolto e caricarli qui. Ti propongo gli artisti che ascolti di più, e scegli tu chi seguire.";
 
   // How to add the site to the home screen, for phones that aren't already
@@ -60,42 +62,61 @@
     return "";
   }
 
+  // Fills in where each step leads: the page of the one after it, or nowhere.
+  function chain(param, steps) {
+    steps.forEach(function (step, i) {
+      var after = steps[i + 1];
+      step.next = after ? after.path + "?" + param + "=" + (i + 2) : null;
+    });
+    return steps;
+  }
+
+  // What came after the full tour was written, one entry per app.NEWS: the
+  // bubble that announces it on any page, and the step that shows where it is.
+  var FEATURES = {
+    spotify: {
+      intro: { path: null, target: null, title: "Novità: i tuoi artisti da Spotify",
+               body: "Ora puoi scegliere chi seguire partendo da quello che ascolti su Spotify. Ti mostro dove." },
+      step: { path: "/artists", target: "#spotify-open", title: "Il pulsante Spotify", body: SPOTIFY_BODY },
+    },
+    picks: {
+      intro: { path: null, target: null, title: "Novità: fidati di " + ADMIN,
+               body: "Troppo sbatti Spotify? Ora puoi scegliere tra gli artisti che segue " + ADMIN + ". Ti mostro dove." },
+      step: { path: "/artists", target: "#picks-open", title: "Fidati di " + ADMIN,
+              body: "Tocca il pollice: trovi gli artisti che segue " + ADMIN + ", con le loro date. Prendi quelli che ti piacciono, oppure tutti alla cieca." },
+    },
+  };
+
   // The full tour: started at login for new accounts, replayable from Impostazioni.
   var TOUR = {
     key: "poghiamo_tour", param: "tour", done: "/tour/done", home: "/calendario",
-    steps: [
+    steps: chain("tour", [
         { path: "/settings", target: "#tour-zones", title: "Scegli le tue zone",
-          body: "Imposta le regioni o province dove vuoi vedere i concerti. Cerca una zona qui sotto e toccala per aggiungerla.",
-          next: "/artists?tour=2" },
+          body: "Imposta le regioni o province dove vuoi vedere i concerti. Cerca una zona qui sotto e toccala per aggiungerla." },
         { path: "/artists", target: "#tour-add", title: "Aggiungi gli artisti che ami",
-          body: "Scrivi qui il nome di un artista e toccalo tra i risultati «Da aggiungere» per seguirlo: in pochi secondi i suoi concerti appariranno nei Concerti.",
-          next: "/artists?tour=3" },
-        { path: "/artists", target: "#spotify-open", title: "Oppure parti da Spotify",
-          body: SPOTIFY_BODY,
-          next: "/?tour=4" },
+          body: "Scrivi qui il nome di un artista e toccalo tra i risultati «Da aggiungere» per seguirlo: in pochi secondi i suoi concerti appariranno nei Concerti." },
+        { path: "/artists", target: "#spotify-open", title: "Oppure parti da Spotify", body: SPOTIFY_BODY },
+        ADMIN && { path: "/artists", target: "#picks-open", title: "Troppo sbatti? Fidati di " + ADMIN,
+                   body: FEATURES.picks.step.body },
         { path: "/", target: "#tour-create", title: "Salva e crea",
-          body: "Nei Concerti tocca la ★ su un evento per salvarlo nel Calendario. Con «+ Crea evento» ne aggiungi uno a mano.",
-          next: "/calendario?tour=5" },
+          body: "Nei Concerti tocca la ★ su un evento per salvarlo nel Calendario. Con «+ Crea evento» ne aggiungi uno a mano." },
         { path: "/calendario", target: null, title: "Il tuo calendario",
-          body: "Qui ritrovi i concerti che hai salvato, mese per mese." + installHint(),
-          next: null },
-    ],
+          body: "Qui ritrovi i concerti che hai salvato, mese per mese." + installHint() },
+    ].filter(Boolean)),
   };
 
-  // What came after the full tour was written, for those who took it before:
-  // offered once on whatever page they open (users.news_seen). A step with no
-  // path shows anywhere.
+  // The short tour, for those who took the full one before: only the features
+  // they have not been shown (users.news_seen), offered once on whatever page
+  // they open. The first is announced, then each has its step.
   var NEWS = {
     key: "poghiamo_news", param: "news", done: "/news/done", home: null,
-    steps: [
-        { path: null, target: null, title: "Novità: i tuoi artisti da Spotify",
-          body: "Ora puoi scegliere chi seguire partendo da quello che ascolti su Spotify. Ti mostro dove.",
-          next: "/artists?news=2", nextLabel: "Mostrami" },
-        { path: "/artists", target: "#spotify-open", title: "Il pulsante Spotify",
-          body: SPOTIFY_BODY,
-          next: null },
-    ],
+    steps: [],
   };
+  if (NEWS_PENDING.length) {
+    var intro = FEATURES[NEWS_PENDING[0]].intro;
+    intro.nextLabel = "Mostrami";
+    NEWS.steps = chain("news", [intro].concat(NEWS_PENDING.map(function (name) { return FEATURES[name].step; })));
+  }
 
   // Runs one tour on this page. The URL (?tour=N, ?news=N) seeds the step;
   // sessionStorage then keeps the tour alive across navigations that drop the
@@ -169,7 +190,10 @@
   }
 
   function initTour() {
-    if (!run(TOUR, 0) && NEWS_PENDING) run(NEWS, 1);
+    if (run(TOUR, 0) || !NEWS_PENDING.length) return;
+    // The page of the admin's artists is where the push about it leads, and its
+    // bar would sit under the bubble: anything else that is new can wait.
+    if (location.pathname !== "/artists/picks") run(NEWS, 1);
   }
 
   // The tour partial is included before the page content in base.html, so its

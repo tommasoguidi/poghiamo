@@ -143,13 +143,13 @@ def test_entry_points(client, db, admin, alice):
 def test_not_offered_to_the_admin_nor_when_there_is_nothing_to_offer(client, db, admin, alice):
     # The admin follows nobody yet.
     for url in ("/artists", "/artists/import"):
-        assert "/artists/picks" not in client.get(url).text
+        assert 'href="/artists/picks"' not in client.get(url).text
     assert client.get("/artists/picks", follow_redirects=False).headers["location"] == "/artists"
 
     _artist(db, "Faccianuvola", admin)
     client.post("/logout")
     login(client, "masa", "testpass123")
-    assert "/artists/picks" not in client.get("/artists").text
+    assert 'href="/artists/picks"' not in client.get("/artists").text
     assert client.get("/artists/picks", follow_redirects=False).headers["location"] == "/artists"
     assert client.post("/artists/picks", data={"a": [1]}, follow_redirects=False).headers["location"] == "/artists"
 

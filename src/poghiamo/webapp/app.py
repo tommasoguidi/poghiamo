@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, object_session
 from starlette.middleware.sessions import SessionMiddleware
 
 from poghiamo.config import (
@@ -175,15 +175,22 @@ async def handle_redirect_to_login(request: Request, exc: RedirectToLogin):
 # Features added after the guided tour was written, oldest first. The full tour
 # shows them all; whoever took it before a feature came gets a short tour of
 # what is new to them, once (NEWS in _tour.html).
-NEWS = ("spotify",)
+NEWS = ("spotify", "picks")
 
 
-def _pending_news(user) -> bool:
-    """A short tour is due. Until the full tour is done, that one comes first."""
-    return user.tour_done_at is not None and user.news_seen < len(NEWS)
+def _tour_state(user) -> dict:
+    """What _tour.html needs: the admin whose artists this user can pick from
+    (None leaves that step out), and the features a short tour is due for. Until
+    the full tour is done there are none, because that one comes first."""
+    admin = admin_picks.trusted_admin(object_session(user), user)
+    pending = NEWS[user.news_seen:] if user.tour_done_at is not None else ()
+    return {
+        "admin": admin.username if admin else None,
+        "news": [n for n in pending if n != "picks" or admin],
+    }
 
 
-templates.env.globals["pending_news"] = _pending_news
+templates.env.globals["tour_state"] = _tour_state
 
 
 def _landing_url(user) -> str:
@@ -920,6 +927,10 @@ def picks_page(
     admin = admin_picks.trusted_admin(db, user)
     if admin is None:
         return RedirectResponse("/artists", status_code=303)
+    # Whoever gets here on their own needs no tour of it.
+    if user.tour_done_at is not None and NEWS[user.news_seen:] == ("picks",):
+        user.news_seen = len(NEWS)
+        db.commit()
     return templates.TemplateResponse(
         request=request,
         name="admin_picks.html",

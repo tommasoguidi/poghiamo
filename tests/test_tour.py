@@ -1,5 +1,6 @@
 """Guided tour: starts at login until finished or skipped, replayable from settings."""
 
+import json
 import re
 from datetime import datetime
 
@@ -52,17 +53,31 @@ def test_pages_carry_the_tour_and_settings_can_replay_it(client, db):
     page = client.get("/settings").text
     assert 'href="/settings?tour=1"' in page  # Rivedi
     assert 'done: "/tour/done"' in page
-    # Zones, artists, the Spotify button, concerti, and the calendar with the install hint.
-    steps = re.findall(r'next: (?:"([^"]+)"|null)', page.split("var TOUR = {")[1].split("var NEWS = {")[0])
-    assert steps == ["/artists?tour=2", "/artists?tour=3", "/?tour=4", "/calendario?tour=5", ""]
-    assert 'target: "#spotify-open", title: "Oppure parti da Spotify"' in page
-    # The step's target is on the Artisti page.
+    # Zones, artists, the Spotify button, the admin's artists, concerti, the calendar.
+    steps = re.findall(r'path: "([^"]+)", target: (?:"([^"]+)"|null)', page.split("var TOUR = {")[1].split("var NEWS = {")[0])
+    assert steps == [
+        ("/settings", "#tour-zones"), ("/artists", "#tour-add"), ("/artists", "#spotify-open"),
+        ("/artists", "#picks-open"), ("/", "#tour-create"), ("/calendario", ""),
+    ]
     assert 'id="spotify-open"' in client.get("/artists").text
 
 
+def _tour_var(client, name, path="/calendario"):
+    return json.loads(re.search(rf"var {name} = (.*?);", client.get(path).text).group(1))
+
+
 def _news_pending(client, path="/calendario"):
-    page = client.get(path).text
-    return re.search(r"var NEWS_PENDING = (true|false);", page).group(1) == "true"
+    return _tour_var(client, "NEWS_PENDING", path)
+
+
+def _admin_with_artists(db):
+    admin = make_user(db, username="masa", is_admin=True)
+    artist = Artist(name="Rares", name_normalized="rares")
+    db.add(artist)
+    db.flush()
+    db.add(Follow(user_id=admin.id, artist_id=artist.id))
+    db.commit()
+    return admin
 
 
 def test_accounts_that_took_the_tour_get_the_news_once(client, db):
@@ -70,24 +85,74 @@ def test_accounts_that_took_the_tour_get_the_news_once(client, db):
     user.tour_done_at = datetime(2026, 11, 1)
     db.commit()
     login(client, "alice", "testpass123")
-    assert _news_pending(client) and _news_pending(client, "/artists")
-    page = client.get("/calendario").text
-    assert 'title: "Novità: i tuoi artisti da Spotify"' in page and 'done: "/news/done"' in page
+    assert _news_pending(client) == _news_pending(client, "/artists") == ["spotify"]
+    _admin_with_artists(db)
+    assert _news_pending(client) == ["spotify", "picks"]
+    assert 'done: "/news/done"' in client.get("/calendario").text
 
     assert client.post("/news/done").status_code == 204
     db.expire_all()
+    assert db.get(User, user.id).news_seen == 2
+    assert _news_pending(client) == []
+
+
+def _toured(db, user, news_seen):
+    user.tour_done_at = datetime(2026, 12, 1)
+    user.news_seen = news_seen
+    db.commit()
+
+
+def test_news_already_shown_do_not_come_back(client, db):
+    _admin_with_artists(db)
+    _toured(db, make_user(db), 1)
+    login(client, "alice", "testpass123")
+    assert _news_pending(client) == ["picks"]
+    assert _tour_var(client, "ADMIN") == "masa"
+
+
+def test_the_admin_is_not_told_to_trust_the_admin(client, db):
+    _toured(db, _admin_with_artists(db), 1)
+    login(client, "masa", "testpass123")
+    assert _news_pending(client) == []
+    assert _tour_var(client, "ADMIN") is None
+    assert 'id="picks-open"' not in client.get("/artists").text
+
+
+def test_the_step_shows_what_the_artists_page_has(client, db):
+    _admin_with_artists(db)
+    make_user(db)
+    login(client, "alice", "testpass123")
+    assert _tour_var(client, "ADMIN", "/artists") == "masa"
+    assert 'id="picks-open"' in client.get("/artists").text
+
+
+def test_opening_the_admins_artists_spares_their_news(client, db):
+    _admin_with_artists(db)
+    user = make_user(db)
+    _toured(db, user, 1)
+    login(client, "alice", "testpass123")
+    client.get("/artists/picks")  # from the push
+    assert _news_pending(client) == []
+    # With older news still to show, the count cannot skip them.
+    _toured(db, user, 0)
+    client.get("/artists/picks")
+    assert _news_pending(client) == ["spotify", "picks"]
+    # Nor does it touch who still has the full tour to take.
+    user.tour_done_at, user.news_seen = None, 1
+    db.commit()
+    client.get("/artists/picks")
+    db.expire_all()
     assert db.get(User, user.id).news_seen == 1
-    assert not _news_pending(client)
 
 
 def test_new_accounts_see_the_news_in_the_full_tour_only(client, db):
     make_user(db)
     login(client, "alice", "testpass123")
-    assert not _news_pending(client)  # the full tour comes first
+    assert _news_pending(client) == []  # the full tour comes first
     client.post("/tour/done")
-    assert not _news_pending(client)  # and it already showed the Spotify button
+    assert _news_pending(client) == []  # and it already showed them all
     db.expire_all()
-    assert db.query(User).one().news_seen == 1
+    assert db.query(User).one().news_seen == 2
 
 
 def test_marking_the_news_seen_needs_a_login(client):
